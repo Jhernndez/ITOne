@@ -20,6 +20,7 @@ Deno.test("worker authenticates, sends/persists once, completes skipped jobs and
   let patientCapture: unknown = null;
   let interactiveMode = false;
   let inboundReply: string | null = null;
+  let inboundType = "text";
   let replyButtons: {id:string;title:string}[] = [];
   const savedStatuses: string[] = [];
   const graph: RuntimeGraph = {
@@ -49,6 +50,8 @@ Deno.test("worker authenticates, sends/persists once, completes skipped jobs and
         assert.deepEqual(body.interactive.action.buttons.map((b: {type:string}) => b.type), ["reply", "reply"]);
         replyButtons = body.interactive.action.buttons.map((b: {reply:{id:string;title:string}}) => b.reply);
         assert.deepEqual(replyButtons.map((b) => b.title), ["EPS", "Particular"]);
+      } else if (inboundType === "audio") {
+        assert.equal(body.text.body, "No envíes audios");
       } else {
         assert.equal(body.text.body, "Hola Empresa");
       }
@@ -93,7 +96,7 @@ Deno.test("worker authenticates, sends/persists once, completes skipped jobs and
         case "automation_flow_versions": return reply({ graph });
         case "whatsapp_messages":
           return reply(url.searchParams.has("id")
-            ? { body: inboundText, message_type: inboundReply ? "interactive" : "text",
+            ? { body: inboundText, message_type: inboundReply ? "interactive" : inboundType,
               interactive_reply_id: inboundReply, provider_timestamp: new Date().toISOString() }
             : [{ provider_timestamp: new Date().toISOString() }]);
       }
@@ -158,6 +161,21 @@ Deno.test("worker authenticates, sends/persists once, completes skipped jobs and
     assert.equal(finished, "done");
     assert.equal(savedStatuses.at(-1), "completed");
     assert.deepEqual(patientCapture, { coverage: "Particular" });
+    reset(); interactiveMode = false; inboundReply = null; inboundType = "audio";
+    graph.nodes[0].config.audio_message = "No envíes audios";
+    session = { flow_id: "flow", version: 1, node_id: "t", status: "waiting", variables: {}, steps: 1 };
+    const beforeAudio = sends;
+    await run();
+    assert.equal(sends,beforeAudio+1);
+    assert.equal(savedStatuses.at(-1),"waiting");
+    assert.equal(finished,"done");
+    claims = 0;
+    const pausedSession: Record<string, unknown> = {
+      flow_id:"flow",version:1,node_id:"t",status:"human",variables:{},steps:2,
+    };
+    session = pausedSession;
+    await run();
+    assert.equal(sends,beforeAudio+1);
   } finally {
     globalThis.fetch = original;
     env.forEach((key, i) => before[i] === undefined ? Deno.env.delete(key) : Deno.env.set(key, before[i]!));

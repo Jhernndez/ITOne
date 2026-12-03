@@ -2001,7 +2001,7 @@ class _TenantOperationsShellState extends State<TenantOperationsShell> {
   int _selectedIndex = 0;
   bool _sidebarCollapsed = false;
   bool _flowFullscreen = false;
-  HumanValidation? _validationConversation;
+  ({String accountId, String conversationId})? _validationConversation;
   int _conversationOpenRequest = 0;
   String _presence = 'available';
   List<Map<String, dynamic>> _notifications = [];
@@ -2175,8 +2175,12 @@ class _TenantOperationsShellState extends State<TenantOperationsShell> {
   }
 
   void _openValidationConversation(HumanValidation item) {
+    _openConversation(item.accountId, item.conversationId);
+  }
+
+  void _openConversation(String accountId, String conversationId) {
     setState(() {
-      _validationConversation = item;
+      _validationConversation = (accountId: accountId, conversationId: conversationId);
       _conversationOpenRequest++;
       _selectedIndex = _modules.indexWhere((module) => module.label == 'WhatsApp Business');
     });
@@ -2345,6 +2349,7 @@ class _TenantOperationsShellState extends State<TenantOperationsShell> {
               role: _role,
               validationConversation: _validationConversation,
               conversationOpenRequest: _conversationOpenRequest,
+              onOpenConversation: _openConversation,
               flowFullscreen: flowFullscreen,
               onToggleFlowFullscreen: () => setState(() {
                 _flowFullscreen = !_flowFullscreen;
@@ -2544,6 +2549,7 @@ class _TenantModuleContent extends StatelessWidget {
     required this.role,
     required this.flowFullscreen,
     required this.onToggleFlowFullscreen,
+    required this.onOpenConversation,
     this.validationConversation,
     this.conversationOpenRequest = 0,
   });
@@ -2553,8 +2559,9 @@ class _TenantModuleContent extends StatelessWidget {
   final String role;
   final bool flowFullscreen;
   final VoidCallback onToggleFlowFullscreen;
-  final HumanValidation? validationConversation;
+  final ({String accountId, String conversationId})? validationConversation;
   final int conversationOpenRequest;
+  final void Function(String accountId, String conversationId) onOpenConversation;
 
   @override
   Widget build(BuildContext context) {
@@ -2645,7 +2652,11 @@ class _TenantModuleContent extends StatelessWidget {
                 if (module.label == 'Clientes') const _DemoClientsPage(),
                 if (module.label == 'Tickets') const _DemoTicketsPage(),
                 if (module.label == 'Agenda')
-                  DemoAgenda(key: ValueKey(tenant['id']), tenantId: tenant['id'] as String),
+                  DemoAgenda(
+                    key: ValueKey(tenant['id']),
+                    tenantId: tenant['id'] as String,
+                    onOpenConversation: onOpenConversation,
+                  ),
                 if (module.label == 'Reportes') const _DemoReportsPage(),
                 if (isUsers)
                   TenantUsersPanel(

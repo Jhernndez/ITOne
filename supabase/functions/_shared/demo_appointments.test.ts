@@ -15,6 +15,9 @@ Deno.test("demo endpoint rejects unauthenticated access and malformed input", as
     assert.equal((await demoAppointments(request("buscar", "not-json"))).status, 400);
     assert.equal((await demoAppointments(request("buscar", "x".repeat(4097)))).status, 413);
     assert.equal((await demoAppointments(request("other", "{}"))).status, 404);
+    assert.equal((await demoAppointments(request("instalar-salud", '{"tenant_id":"abc"}'))).status, 401);
+    assert.equal((await demoAppointments(request("salud/consultar", '{"cedula":"DEMO-001","eps":"Sanitas"}'))).status, 401);
+    assert.equal((await demoAppointments(request("salud/unknown", "{}"))).status, 404);
   } finally {
     if (oldUrl === undefined) Deno.env.delete("SUPABASE_URL"); else Deno.env.set("SUPABASE_URL", oldUrl);
     if (oldKey === undefined) Deno.env.delete("SUPABASE_SERVICE_ROLE_KEY"); else Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", oldKey);

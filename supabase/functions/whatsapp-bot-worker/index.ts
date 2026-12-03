@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { executeFlow, type RuntimeGraph, type RuntimeState } from "../_shared/automation_runtime.ts";
+import { executeFlow, type RuntimeEffects, type RuntimeGraph, type RuntimeState } from "../_shared/automation_runtime.ts";
 import { executeExternalResource } from "../_shared/external_api.ts";
 import { graphVersion, messageRecipient } from "../_shared/whatsapp.ts";
 
@@ -77,17 +77,13 @@ async function processJob(client: SupabaseClient, job: Job) {
     };
     state.variables.contact_phone = contact.phone_number ?? contact.whatsapp_user_id;
     state.variables.contact_name = contact.display_name ?? contact.profile_name ?? "";
+    state.variables.conversation_id = job.conversation_id;
     if (inbound) state.variables.last_message = inbound.body ?? "";
     const save = async (s: RuntimeState) => {
       await rpc(client, "save_whatsapp_bot_session", { p_job_id: job.id, p_lease: job.lease, p_state: s });
     };
     const buttonReply = inbound?.message_type === "interactive" &&
       typeof inbound.interactive_reply_id === "string" && inbound.interactive_reply_id.length > 0;
-    if (inbound && inbound.message_type !== "text" && !buttonReply) {
-      state.status = "human";
-      await save(state);
-      return;
-    }
     const reserve = async (step: number, kind: string) => {
       if (++effects > 6 || Date.now() - started > 45000) {
         throw new Error("Demasiadas acciones consecutivas; agrega una pregunta o divide el flujo");
@@ -100,9 +96,7 @@ async function processJob(client: SupabaseClient, job: Job) {
         .eq("job_id", job.id).eq("step", effectStep));
       effectStep = null;
     };
-    await executeFlow(graph, state, buttonReply
-      ? { text: inbound.body ?? "", replyId: inbound.interactive_reply_id }
-      : inbound?.body ?? null, {
+    const adapter: RuntimeEffects = {
       save,
       capturePatient: async (values, source) => {
         await rpc(client, "capture_whatsapp_patient_profile", {
@@ -158,7 +152,22 @@ async function processJob(client: SupabaseClient, job: Job) {
         await confirm();
         return { ...result };
       },
-    });
+    };
+    if (inbound && inbound.message_type !== "text" && !buttonReply) {
+      const audioMessage = start.config.audio_message?.trim();
+      if (inbound.message_type === "audio" && audioMessage) {
+        if (++state.steps > 1000) throw new Error("La sesión alcanzó el límite de 1000 pasos");
+        await save(state);
+        await adapter.send(audioMessage, state.steps);
+      } else {
+        state.status = "human";
+        await save(state);
+      }
+      return;
+    }
+    await executeFlow(graph, state, buttonReply
+      ? { text: inbound.body ?? "", replyId: inbound.interactive_reply_id }
+      : inbound?.body ?? null, adapter);
     })();
   } catch (error) {
     const message = error instanceof Error ? error.message : "Error al procesar la automatización";

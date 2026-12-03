@@ -36,6 +36,29 @@ class _Repository extends FlowRepository {
   int publications = 0;
   bool protected = false;
   int demoInstalls = 0;
+  int healthInstalls = 0;
+  @override
+  Future<Map<String, String>> installHealthFlow(String tenantId) async {
+    healthInstalls++;
+    tenant = tenantId;
+    return {
+      for (final (i, op) in [
+        'consultar',
+        'crear',
+        'datos',
+        'validar-orden',
+        'citas',
+        'seleccionar',
+        'preagendar',
+        'confirmar',
+        'cancelar',
+        'espera',
+        'observar',
+      ].indexed)
+        op: '10000000-0000-0000-0000-${(i + 1).toString().padLeft(12, '0')}',
+    };
+  }
+
   @override
   Future<({String lookup, String reserve, String cancel})>
   installAppointmentDemo(String tenantId) async {
@@ -197,6 +220,71 @@ void main() {
     await tester.tap(f);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('creates the Sana document flow as a saved, unpublished draft', (
+    tester,
+  ) async {
+    final repository = _Repository();
+    await open(tester, repository);
+    await tap(tester, 'Crear flujo de Sana');
+    expect(repository.healthInstalls, 0);
+    await tap(tester, 'Crear borrador');
+    expect(repository.healthInstalls, 1);
+    expect(repository.writes, 1);
+    expect(repository.publications, 0);
+    expect(repository.tenant, 'company-one');
+    expect(repository.flows.single.graph.validate(), isEmpty);
+    expect(repository.flows.single.publishedVersion, isNull);
+    expect(
+      repository.flows.single.graph.node('order_review').kind,
+      FlowKind.review,
+    );
+  });
+
+  testWidgets(
+    'editing confirmation text preserves the business-hour review policy',
+    (tester) async {
+      final repository = _Repository();
+      final graph = FlowGraph.blank();
+      graph.nodes.add(
+        FlowNode(
+          'confirmation',
+          FlowKind.options,
+          x: 400,
+          y: 200,
+          config: {
+            'text': 'Confirma tu programación',
+            'variable': 'confirmacion',
+            'options': 'Sí|No',
+            'patient_field': 'none',
+            'inactivity_review': 'business_30m',
+            'timeout_review_node': 'pending_review',
+          },
+        ),
+      );
+      repository.flows.add(
+        SavedFlow({
+          'id': 'health',
+          'name': 'Salud',
+          'revision': 1,
+          'draft': graph.toJson(),
+        }),
+      );
+      await open(tester, repository);
+      await tester.tap(find.byKey(const ValueKey('node-confirmation')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Mensaje'),
+        'Revisa tus horarios',
+      );
+      await tester.pumpAndSettle();
+      await tap(tester, 'Guardar borrador');
+      final config = repository.flows.single.graph.node('confirmation').config;
+      expect(config['text'], 'Revisa tus horarios');
+      expect(config['inactivity_review'], 'business_30m');
+      expect(config['timeout_review_node'], 'pending_review');
+    },
+  );
 
   testWidgets('installs an unactivated demo draft and allows simulation', (
     tester,
