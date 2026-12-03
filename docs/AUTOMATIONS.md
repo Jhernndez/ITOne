@@ -177,7 +177,14 @@ El trigger de mensajes encola trabajo transaccionalmente. El worker reclama una 
 
 Las ejecuciones interrumpidas o con resultado externo incierto **no se reintentan automáticamente**: se detienen para revisión humana. Esto evita repetir una compra, actualización o mensaje cuyo resultado no se pudo confirmar. No se promete entrega exactamente una vez en servicios externos.
 
-El webhook despierta al worker; `pg_cron` + `pg_net` recuperan los trabajos pendientes cada minuto. El cron también procesa las revisiones aprobadas/denegadas. Supervisar los trabajos fallidos, el historial de cron y los logs de funciones sigue siendo necesario.
+El webhook despierta al worker al recibir un mensaje; al aprobar o denegar una
+revisión, un trigger solicita inmediatamente el despertar mediante `pg_net`.
+La solicitud solo se envía al confirmar la transacción. Si no se puede solicitar,
+se registra una advertencia y el trabajo queda pendiente para `pg_cron`, que lo
+recupera cada minuto. Esto no reintenta acciones externas de resultado incierto.
+Supervisar los trabajos fallidos, el historial de cron y los logs sigue siendo
+necesario. Aplicar `20261203220000_whatsapp_review_dispatch.sql` para habilitar
+el despertar inmediato.
 
 ## Despliegue
 
