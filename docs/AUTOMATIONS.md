@@ -45,6 +45,34 @@ Tras instalar o reinstalar la demo, **Agenda** muestra los horarios ficticios y 
 
 ## Control humano y límites
 
+### Centro de validaciones
+
+El botón **Validaciones**, junto a las notificaciones, muestra el total de
+revisiones pendientes del bot en los números autorizados de la empresa activa.
+Abre tarjetas con nombre, documento, EPS/tipo de atención, última cita disponible,
+flujo, número de origen y un extracto de la conversación. Los datos no registrados
+no se inventan; no se asigna prioridad clínica automáticamente.
+
+La lista muestra primero las solicitudes más antiguas, con páginas de 20.
+El tiempo de espera se conserva mientras sigue pendiente la misma revisión,
+aunque cambien otros datos de la sesión. Para solicitudes anteriores a esta
+actualización se toma su última actualización como inicio del contador.
+Se actualiza al recibir cambios de sesión, al abrir y cada 30 segundos.
+
+- **Aprobar** pide confirmación y continúa por la salida Aprobada.
+- **Rechazar** exige un motivo y continúa por Denegada.
+- **Abrir conversación** selecciona el número y chat exactos en WhatsApp Business,
+  sin tomar la conversación ni enviar mensajes.
+
+Resolver una revisión no confirma una cita por sí mismo: las siguientes acciones
+dependen del flujo publicado. Una revisión ya resuelta o modificada por otro
+agente se rechaza explícitamente; no se aplica la decisión a una revisión nueva.
+La edición y las decisiones respetan los permisos por empresa y número.
+Aplicar `20261203193000_whatsapp_validation_queue.sql` antes de publicar el frontend.
+La migración no activa bots ni encola decisiones.
+
+### Pausa y recuperación
+
 Responder desde ITONE o WhatsApp Business móvil pausa la conversación. También puedes pulsar **Tomar conversación**. La pausa se conserva hasta **Reactivar bot**, que descarta el recorrido y espera un nuevo mensaje. Las respuestas móviles dependen de recibir el webhook de ecos de Meta.
 
 Una acción externa ya enviada no se puede cancelar retroactivamente al tomar la conversación. No se inician nuevas acciones después de registrar la pausa.

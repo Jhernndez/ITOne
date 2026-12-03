@@ -10,6 +10,8 @@ import 'features/tenant_users/tenant_users_panel.dart';
 import 'features/automations/flow_builder.dart';
 import 'features/automations/demo_agenda.dart';
 import 'features/automations/bot_controls.dart';
+import 'features/automations/validation_queue.dart';
+import 'features/automations/validation_queue_panel.dart';
 import 'features/external_api/external_api_panel.dart';
 import 'features/whatsapp/whatsapp_connection_header.dart';
 import 'features/whatsapp/cloud_number_form.dart';
@@ -1999,6 +2001,8 @@ class _TenantOperationsShellState extends State<TenantOperationsShell> {
   int _selectedIndex = 0;
   bool _sidebarCollapsed = false;
   bool _flowFullscreen = false;
+  HumanValidation? _validationConversation;
+  int _conversationOpenRequest = 0;
   String _presence = 'available';
   List<Map<String, dynamic>> _notifications = [];
   RealtimeChannel? _notificationsChannel;
@@ -2164,8 +2168,18 @@ class _TenantOperationsShellState extends State<TenantOperationsShell> {
       _selectedIndex = 0;
       _accessUnavailable = false;
       _accessError = null;
+      _validationConversation = null;
+      _conversationOpenRequest++;
     });
     _refreshAccess();
+  }
+
+  void _openValidationConversation(HumanValidation item) {
+    setState(() {
+      _validationConversation = item;
+      _conversationOpenRequest++;
+      _selectedIndex = _modules.indexWhere((module) => module.label == 'WhatsApp Business');
+    });
   }
 
   @override
@@ -2275,6 +2289,11 @@ class _TenantOperationsShellState extends State<TenantOperationsShell> {
               );
             },
           ),
+          ValidationQueueButton(
+            key: ValueKey('validations-${_activeMembership['tenant_id']}-$_role'),
+            tenantId: _activeMembership['tenant_id'] as String,
+            onOpenConversation: _openValidationConversation,
+          ),
           _NotificationBell(
             notifications: _notifications,
             onRefresh: _loadNotifications,
@@ -2324,6 +2343,8 @@ class _TenantOperationsShellState extends State<TenantOperationsShell> {
               module: modules[_selectedIndex],
               tenant: tenant,
               role: _role,
+              validationConversation: _validationConversation,
+              conversationOpenRequest: _conversationOpenRequest,
               flowFullscreen: flowFullscreen,
               onToggleFlowFullscreen: () => setState(() {
                 _flowFullscreen = !_flowFullscreen;
@@ -2523,6 +2544,8 @@ class _TenantModuleContent extends StatelessWidget {
     required this.role,
     required this.flowFullscreen,
     required this.onToggleFlowFullscreen,
+    this.validationConversation,
+    this.conversationOpenRequest = 0,
   });
 
   final _TenantModule module;
@@ -2530,6 +2553,8 @@ class _TenantModuleContent extends StatelessWidget {
   final String role;
   final bool flowFullscreen;
   final VoidCallback onToggleFlowFullscreen;
+  final HumanValidation? validationConversation;
+  final int conversationOpenRequest;
 
   @override
   Widget build(BuildContext context) {
@@ -2541,8 +2566,10 @@ class _TenantModuleContent extends StatelessWidget {
       return Padding(
         padding: const EdgeInsets.all(12),
         child: _WhatsAppBusinessInbox(
-          key: ValueKey(tenant['id']),
+          key: ValueKey('${tenant['id']}-$conversationOpenRequest'),
           tenantId: tenant['id'] as String,
+          initialAccountId: validationConversation?.accountId,
+          initialConversationId: validationConversation?.conversationId,
         ),
       );
     }
@@ -5154,9 +5181,16 @@ class _CompanySettings extends StatelessWidget {
 }
 
 class _WhatsAppBusinessInbox extends StatefulWidget {
-  const _WhatsAppBusinessInbox({super.key, required this.tenantId});
+  const _WhatsAppBusinessInbox({
+    super.key,
+    required this.tenantId,
+    this.initialAccountId,
+    this.initialConversationId,
+  });
 
   final String tenantId;
+  final String? initialAccountId;
+  final String? initialConversationId;
 
   @override
   State<_WhatsAppBusinessInbox> createState() => _WhatsAppBusinessInboxState();
@@ -5168,8 +5202,9 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
   List<Map<String, dynamic>> _conversations = [];
   List<Map<String, dynamic>> _messages = [];
   List<Map<String, dynamic>> _accounts = [];
-  String? _selectedAccountId;
-  String? _selectedConversationId;
+  late String? _selectedAccountId = widget.initialAccountId;
+  late String? _selectedConversationId = widget.initialConversationId;
+  late bool _openingRequestedConversation = widget.initialConversationId != null;
   bool _loading = true;
   bool _loadingMessages = false;
   bool _mobileChatOpen = false;
@@ -5206,6 +5241,10 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
           .order('created_at');
       if (!mounted || request != _accountsRequest) return;
       final accounts = rows.map((row) => Map<String, dynamic>.from(row)).toList();
+      if (_openingRequestedConversation &&
+          !accounts.any((account) => account['id'] == _selectedAccountId)) {
+        throw const PostgrestException(message: 'Ya no tienes acceso al número de la validación solicitada.');
+      }
       setState(() {
         _accounts = accounts;
         if (!accounts.any((a) => a['id'] == _selectedAccountId)) {
@@ -5341,10 +5380,18 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
           .map((row) => Map<String, dynamic>.from(row as Map))
           .toList();
       if (!mounted || accountId != _selectedAccountId || request != _conversationsRequest) return;
+      if (_openingRequestedConversation &&
+          !conversations.any((row) => row['id'] == _selectedConversationId)) {
+        throw const PostgrestException(message: 'La conversación de la validación ya no está disponible.');
+      }
       setState(() {
         _conversations = conversations;
         _loading = false;
         _error = null;
+        if (_openingRequestedConversation) {
+          _openingRequestedConversation = false;
+          _mobileChatOpen = true;
+        }
         if (!preserveSelection ||
             _selectedConversationId == null ||
             !conversations.any((row) => row['id'] == _selectedConversationId)) {
