@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { botWorker } from "../whatsapp-bot-worker/index.ts";
+import type { RuntimeGraph } from "./automation_runtime.ts";
 
 Deno.test("worker authenticates, sends/persists once, completes skipped jobs and pauses uncertain sends", async () => {
   const original = globalThis.fetch;
@@ -15,8 +16,10 @@ Deno.test("worker authenticates, sends/persists once, completes skipped jobs and
   let finished: string | null = null;
   let effectStatus = "";
   let session: Record<string, unknown> | null = null;
+  let inboundText = "Hola";
+  let patientCapture: unknown = null;
   const savedStatuses: string[] = [];
-  const graph = {
+  const graph: RuntimeGraph = {
     schema: 1, nodes: [{ id: "s", kind: "start", config: {} },
       { id: "t", kind: "text", config: { text: "Hola {{contact_name}}" } }, { id: "e", kind: "end", config: {} }],
     edges: [{ from: "s", port: "Siguiente", to: "t" }, { from: "t", port: "Siguiente", to: "e" }],
@@ -57,6 +60,11 @@ Deno.test("worker authenticates, sends/persists once, completes skipped jobs and
         case "finish_whatsapp_bot_job":
           finished = body.p_error ?? "done";
           return reply(null);
+        case "capture_whatsapp_patient_profile":
+          assert.equal(body.p_job_id, "job");
+          assert.equal(body.p_lease, "lease");
+          patientCapture = body.p_values;
+          return reply(null);
         default: throw new Error(`Unexpected RPC ${table}`);
       }
     }
@@ -72,7 +80,7 @@ Deno.test("worker authenticates, sends/persists once, completes skipped jobs and
         case "automation_flow_versions": return reply({ graph });
         case "whatsapp_messages":
           return reply(url.searchParams.has("id")
-            ? { body: "Hola", message_type: "text", provider_timestamp: new Date().toISOString() }
+            ? { body: inboundText, message_type: "text", provider_timestamp: new Date().toISOString() }
             : [{ provider_timestamp: new Date().toISOString() }]);
       }
     } else {
@@ -108,6 +116,14 @@ Deno.test("worker authenticates, sends/persists once, completes skipped jobs and
     await run();
     assert.equal(sends, 3); assert.equal(persisted, 2);
     assert.equal(finished, "done"); assert.equal(effectStatus, "confirmed");
+    reset();
+    inboundText = "DEMO-001";
+    graph.nodes[1] = { id: "t", kind: "question", config: { text: "Documento", variable: "cedula" } };
+    session = { flow_id: "flow", version: 1, node_id: "t", status: "waiting", variables: {}, steps: 1 };
+    await run();
+    assert.deepEqual(patientCapture, { document: "DEMO-001" });
+    assert.equal(finished, "done");
+    graph.nodes[1] = { id: "t", kind: "text", config: { text: "Hola {{contact_name}}" } };
     reset(); useBsuid = false; onboardingMode = "cloud_api";
     await run();
     assert.equal(sends, 4); assert.equal(persisted, 3);

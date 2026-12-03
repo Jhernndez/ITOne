@@ -1483,6 +1483,8 @@ class _NodeConfigurationState extends State<_NodeConfiguration> {
       FlowKind.condition,
     ].contains(widget.node.kind))
       'variable': 'Variable',
+    if ([FlowKind.question, FlowKind.options].contains(widget.node.kind))
+      'patient_field': 'Guardar respuesta en ficha',
     if (widget.node.kind == FlowKind.options)
       'options': 'Opciones separadas por |',
     if (widget.node.kind == FlowKind.options) ...{
@@ -1499,6 +1501,14 @@ class _NodeConfigurationState extends State<_NodeConfiguration> {
       'result_variable': 'Variable de resultado',
       'result_path': 'Campo de respuesta opcional (body.estado)',
       'simulation_response': 'Respuesta ficticia para simulación (JSON)',
+      'patient_name_path': 'Nombre del paciente',
+      'patient_document_path': 'Documento',
+      'patient_eps_path': 'EPS',
+      'patient_coverage_path': 'Tipo de atención',
+      'patient_last_appointment_path': 'Fecha / horario de última cita',
+      'patient_appointment_status_path': 'Estado de cita devuelto por la API',
+      'patient_professional_path': 'Profesional',
+      'patient_appointment_status': 'Estado al completar esta API',
     },
   };
   late final controllers = {
@@ -1539,6 +1549,85 @@ class _NodeConfigurationState extends State<_NodeConfiguration> {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
+      if (controllers.containsKey('patient_field'))
+        DropdownButtonFormField<String>(
+          initialValue: controllers['patient_field']!.text,
+          isExpanded: true,
+          decoration: const InputDecoration(
+            labelText: 'Guardar respuesta en ficha',
+          ),
+          items: const [
+            DropdownMenuItem(
+              value: '',
+              child: Text('Automático según variable'),
+            ),
+            DropdownMenuItem(value: 'none', child: Text('No guardar en ficha')),
+            DropdownMenuItem(value: 'name', child: Text('Nombre del paciente')),
+            DropdownMenuItem(value: 'document', child: Text('Documento')),
+            DropdownMenuItem(value: 'eps', child: Text('EPS')),
+            DropdownMenuItem(
+              value: 'coverage',
+              child: Text('Tipo de atención: EPS / Particular'),
+            ),
+          ],
+          onChanged: !widget.enabled
+              ? null
+              : (value) {
+                  controllers['patient_field']!.text = value ?? '';
+                  _update();
+                },
+        ),
+      if (controllers.containsKey('patient_field'))
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 8),
+          child: Text(
+            'Automático reconoce cedula, documento, eps, tipo_atencion, tipo y nombre_paciente. Usa otra variable para datos de acompañantes.',
+            style: TextStyle(fontSize: 12),
+          ),
+        ),
+      if (widget.node.kind == FlowKind.api)
+        ExpansionTile(
+          title: const Text('Completar ficha del paciente'),
+          subtitle: const Text('Solo después de una respuesta API exitosa'),
+          children: [
+            const Text(
+              'Rutas sobre la respuesta completa, por ejemplo body.paciente o body.horario. No uses horarios disponibles como si fueran una cita confirmada. Deja vacío lo que no entrega esta API.',
+            ),
+            for (final entry in fields.entries.where(
+              (e) => e.key.startsWith('patient_') && e.key.endsWith('_path'),
+            ))
+              TextField(
+                controller: controllers[entry.key],
+                enabled: widget.enabled,
+                decoration: InputDecoration(
+                  labelText: entry.value,
+                  hintText: 'body.campo',
+                ),
+                onChanged: (_) => _update(),
+              ),
+            DropdownButtonFormField<String>(
+              initialValue: controllers['patient_appointment_status']!.text,
+              decoration: const InputDecoration(
+                labelText: 'Estado al completar esta API',
+              ),
+              items: const [
+                DropdownMenuItem(value: '', child: Text('No modificar')),
+                DropdownMenuItem(
+                  value: 'Programada',
+                  child: Text('Programada'),
+                ),
+                DropdownMenuItem(value: 'Cancelada', child: Text('Cancelada')),
+              ],
+              onChanged: !widget.enabled
+                  ? null
+                  : (value) {
+                      controllers['patient_appointment_status']!.text =
+                          value ?? '';
+                      _update();
+                    },
+            ),
+          ],
+        ),
       if (widget.node.kind == FlowKind.options)
         SwitchListTile(
           title: const Text('Opciones obtenidas de una API'),
@@ -1594,9 +1683,15 @@ class _NodeConfigurationState extends State<_NodeConfiguration> {
                           query: controllers['query']!.text,
                           body: controllers['body']!.text,
                           variables: widget.variables,
-                          getOnly: _resources.where(
-                            (r) => r['id'] == controllers['resource_id']!.text,
-                          ).firstOrNull?['http_method'] == 'GET',
+                          getOnly:
+                              _resources
+                                  .where(
+                                    (r) =>
+                                        r['id'] ==
+                                        controllers['resource_id']!.text,
+                                  )
+                                  .firstOrNull?['http_method'] ==
+                              'GET',
                         ),
                       );
                   if (result == null || !mounted) return;
@@ -1608,7 +1703,9 @@ class _NodeConfigurationState extends State<_NodeConfiguration> {
           label: const Text('Configurar datos visualmente'),
         ),
       for (final field in fields.entries)
-        if (widget.node.kind == FlowKind.options &&
+        if (field.key.startsWith('patient_'))
+          const SizedBox.shrink()
+        else if (widget.node.kind == FlowKind.options &&
             (field.key == 'options_mode' ||
                 (field.key == 'options' &&
                     controllers['options_mode']!.text == 'dynamic') ||

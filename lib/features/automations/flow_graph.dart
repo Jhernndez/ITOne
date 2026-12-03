@@ -166,6 +166,35 @@ class FlowGraph {
       if (n.config.values.any((v) => v.length > 1000)) {
         errors.add('${n.title}: máximo 1000 caracteres por campo.');
       }
+      if ((n.config['patient_field'] ?? '').isNotEmpty &&
+          ![
+            'none',
+            'name',
+            'document',
+            'eps',
+            'coverage',
+          ].contains(n.config['patient_field'])) {
+        errors.add('${n.title}: campo de ficha no válido.');
+      }
+      for (final entry in n.config.entries) {
+        if (entry.key.startsWith('patient_') &&
+            entry.key.endsWith('_path') &&
+            entry.value.isNotEmpty &&
+            (!RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)*$')
+                    .hasMatch(entry.value) ||
+                entry.value
+                    .split('.')
+                    .any(['__proto__', 'prototype', 'constructor'].contains))) {
+          errors.add('${n.title}: ruta de ficha no válida.');
+        }
+      }
+      if ((n.config['patient_appointment_status'] ?? '').isNotEmpty &&
+          ![
+            'Programada',
+            'Cancelada',
+          ].contains(n.config['patient_appointment_status'])) {
+        errors.add('${n.title}: estado de cita no válido.');
+      }
       for (final port in n.ports) {
         if (edges.where((e) => e.from == n.id && e.port == port).length != 1) {
           errors.add('${n.title}: conecta la salida "$port" una sola vez.');
@@ -222,6 +251,7 @@ class FlowGraph {
           'title': 'Identificación ficticia',
           'text': 'Esta es una prueba. Escribe DEMO-001 o DEMO-002; no envíes datos personales.',
           'variable': 'cedula',
+          'patient_field': 'document',
         }),
         n('search', FlowKind.api, 600, 100, {
           'title': 'Buscar horarios ficticios',
@@ -229,6 +259,7 @@ class FlowGraph {
           'query': '{}',
           'body': '{"cedula":"{{cedula}}"}',
           'result_variable': 'agenda',
+          'patient_name_path': 'body.paciente',
           'result_path': '',
           'simulation_response': '{"body":{"paciente":"Ana Ejemplo","horarios":[{"id":"DEMO-H1","nombre":"Lunes 09:00"},{"id":"DEMO-H2","nombre":"Martes 10:00"},{"id":"DEMO-H3","nombre":"Miércoles 11:00"}]}}',
         }),
@@ -253,6 +284,9 @@ class FlowGraph {
           'query': '{}',
           'body': '{"cedula":"{{cedula}}","horario":"{{horario}}"}',
           'result_variable': 'reserva',
+          'patient_last_appointment_path': 'body.horario',
+          'patient_professional_path': 'body.profesional',
+          'patient_appointment_status': 'Programada',
           'result_path': '',
           'simulation_response': '{"body":{"horario":"Horario ficticio"}}',
         }),
@@ -272,6 +306,7 @@ class FlowGraph {
             'query': '{}',
             'body': '{"cedula":"{{cedula}}"}',
             'result_variable': 'cancelacion',
+            'patient_appointment_status': 'Cancelada',
             'simulation_response':
                 '{"body":{"mensaje":"Cita ficticia cancelada."}}',
           }),
@@ -316,11 +351,13 @@ class FlowGraph {
         n('coverage', FlowKind.options, 450, 260, {
           'text': '¿Tu solicitud es por EPS o particular?',
           'variable': 'tipo',
+          'patient_field': 'coverage',
           'options': 'EPS|Particular',
         }),
         n('eps', FlowKind.question, 100, 650, {
           'text': 'Indica tu EPS ficticia.',
           'variable': 'eps',
+          'patient_field': 'eps',
         }),
         n('eps_service', FlowKind.question, 100, 970, {
           'text': '¿Qué servicio necesitas? Usa datos ficticios.',

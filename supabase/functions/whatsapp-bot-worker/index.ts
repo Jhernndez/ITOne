@@ -100,6 +100,11 @@ async function processJob(client: SupabaseClient, job: Job) {
     };
     await executeFlow(graph, state, inbound?.body ?? null, {
       save,
+      capturePatient: async (values, source) => {
+        await rpc(client, "capture_whatsapp_patient_profile", {
+          p_job_id: job.id, p_lease: job.lease, p_values: values, p_source: source,
+        });
+      },
       send: async (text, step) => {
         if (Date.now() - Date.parse(timestamp) >= 24 * 60 * 60 * 1000) {
           throw new Error("La ventana de atención de WhatsApp expiró");

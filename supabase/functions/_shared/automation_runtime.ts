@@ -1,3 +1,5 @@
+import { patientAnswer, patientApiResult } from "./patient_profile.ts";
+
 export interface RuntimeNode {
   id: string;
   kind: string;
@@ -19,6 +21,7 @@ export interface RuntimeState {
 }
 export interface RuntimeEffects {
   save(state: RuntimeState): Promise<void>;
+  capturePatient?(values: Record<string, string>, source: "bot" | "api"): Promise<void>;
   send(text: string, step: number): Promise<void>;
   api(resourceId: string, query: Record<string, string | number | boolean | null>, body: RuntimeValue, step: number): Promise<RuntimeValue>;
 }
@@ -126,6 +129,8 @@ export async function executeFlow(
         return;
       }
       state.variables[n.config.variable] = choice.value;
+      const captured = patientAnswer(n, choice.label);
+      if (Object.keys(captured).length) await effects.capturePatient?.(captured, "bot");
       state.status = "running";
       next("Siguiente");
       await effects.save(state);
@@ -142,6 +147,8 @@ export async function executeFlow(
       return;
     }
     state.variables[n.config.variable] = choice;
+    const captured = patientAnswer(n, choice);
+    if (Object.keys(captured).length) await effects.capturePatient?.(captured, "bot");
     state.status = "running";
     next(n.kind === "options" ? choice : "Siguiente");
     await effects.save(state);
@@ -209,6 +216,10 @@ export async function executeFlow(
         // The adapter routes explicit rejections to Error; ambiguous writes throw and pause.
         const result = await effects.api(n.config.resource_id, query, body, state.steps);
         const rejected = result !== null && typeof result === "object" && !Array.isArray(result) && result.ok === false;
+        if (!rejected) {
+          const captured = patientApiResult(n, result);
+          if (Object.keys(captured).length) await effects.capturePatient?.(captured, "api");
+        }
         state.variables[variable] = path && !rejected ? valueAt(result, path) : result;
         next(rejected ? "Error" : "Éxito");
         break;

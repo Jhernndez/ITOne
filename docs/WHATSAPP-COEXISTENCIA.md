@@ -71,6 +71,51 @@ enviado, entregado, leido y fallido. Los eventos Realtime de insercion y
 actualizacion se aplican directamente al chat, sin esperar consultas completas
 consecutivas; la reconexion recarga los datos. Esto reduce demoras de UI, pero
 no acelera ni elimina restricciones de entrega de Meta.
+
+### Bandeja de salud y ficha del paciente
+
+La bandeja incluye busqueda por nombre/telefono y filtros Todas, Bot, Humano y
+Cerradas. Bot indica una sesion en ejecucion o esperando respuesta; Humano incluye
+sesiones transferidas, pausadas, con error o sin bot activo. No representa IA,
+sentimiento ni un indicador clinico. "En vivo" indica la conexion Realtime de ITONE,
+no que el paciente este conectado.
+
+Al pulsar el nombre o telefono del encabezado se abre la ficha. En pantallas
+amplias aparece a la derecha; en movil reemplaza temporalmente el chat y puede
+cerrarse para volver. Incluye documento, EPS, tipo de atencion (EPS/particular),
+ultima cita programada, estado de cita, profesional y fecha del primer contacto.
+No se infiere riesgo clinico ni estado de autorizacion.
+
+- La ficha persiste por empresa, contacto y numero de WhatsApp, con los mismos
+  permisos de acceso del chat. No es una historia clinica ni verifica identidad.
+  Si el contacto escribe por un familiar, confirmar a quien pertenece cada dato.
+- Preguntas/opciones del flujo permiten **Guardar respuesta en ficha**. El modo
+  automatico reconoce `cedula`, `documento`, `eps`, `tipo_atencion`, `tipo`
+  (solo EPS/Particular) y `nombre_paciente`. Se puede elegir **No guardar en ficha**
+  para datos de acompanantes. Solo se capturan respuestas aceptadas, no saludos ni
+  el numero de una opcion sin resolver su etiqueta.
+- En bloques API, **Completar ficha del paciente** mapea rutas de la respuesta
+  completa (`body.paciente`, `body.horario`, etc.). Se ejecuta solo en la salida de
+  exito HTTP. La integracion debe convertir rechazos de negocio en respuestas
+  de error; no mapear disponibilidad como cita confirmada. El estado fijo
+  Programada/Cancelada se configura solo en la operacion que confirma esa accion.
+- La plantilla nueva de citas ficticias ya incluye esos mapeos; los flujos y
+  versiones existentes no se alteran. Para ellos se debe editar y publicar una
+  nueva version. El simulador no escribe fichas ni ejecuta APIs.
+- El historial libre del chat solo propone documentos/EPS/tipo de atencion con
+  patrones explicitos o contexto inmediato de pregunta/respuesta. No usa un
+  proveedor externo de IA ni extrae fechas de citas de promesas del paciente.
+  Una sugerencia no se guarda hasta **Confirmar dato**; se conserva el mensaje
+  de origen. El visor de historial muestra esta conversacion, no otros numeros.
+- Los datos personales corregidos o confirmados por el equipo no son reemplazados
+  por el bot. Las citas si pueden actualizarse con una respuesta API posterior.
+  Guardados concurrentes fallan explicitamente y requieren actualizar la ficha.
+  Cada dato muestra si fue declarado al bot, obtenido de API, editado o confirmado.
+
+Despliegue: aplicar solo `20261203170000_whatsapp_patient_profiles.sql` antes de
+publicar la nueva bandeja y `whatsapp-bot-worker`. La migracion no activa bots,
+no reenvia mensajes ni procesa retroactivamente sesiones antiguas.
+
 Aplica `20261125234000_whatsapp_image_media.sql` antes de desplegar webhook y
 visor; no es una importacion retroactiva de adjuntos perdidos.
 

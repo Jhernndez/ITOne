@@ -13,6 +13,7 @@ import 'features/automations/bot_controls.dart';
 import 'features/external_api/external_api_panel.dart';
 import 'features/whatsapp/whatsapp_connection_header.dart';
 import 'features/whatsapp/cloud_number_form.dart';
+import 'features/whatsapp/patient_profile_panel.dart';
 import 'features/whatsapp/platform_whatsapp_settings.dart';
 import 'features/whatsapp/message_image.dart';
 import 'features/whatsapp/message_status.dart';
@@ -5173,6 +5174,13 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
   bool _loadingMessages = false;
   bool _mobileChatOpen = false;
   bool _sending = false;
+  bool _profileOpen = false;
+  bool _connected = false;
+  String _search = '';
+  String _filter = 'Todas';
+  int _accountsRequest = 0;
+  int _conversationsRequest = 0;
+  int _messagesRequest = 0;
   String? _error;
   RealtimeChannel? _realtimeChannel;
 
@@ -5190,12 +5198,13 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
   }
 
   Future<void> _loadAccounts() async {
+    final request = ++_accountsRequest;
     try {
       final rows = await _client.from('whatsapp_accounts')
           .select('id,name,display_phone_number,status')
           .eq('tenant_id', widget.tenantId)
           .order('created_at');
-      if (!mounted) return;
+      if (!mounted || request != _accountsRequest) return;
       final accounts = rows.map((row) => Map<String, dynamic>.from(row)).toList();
       setState(() {
         _accounts = accounts;
@@ -5205,13 +5214,16 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
           _messages = [];
           _conversations = [];
           _mobileChatOpen = false;
+          _profileOpen = false;
+          _search = '';
+          _filter = 'Todas';
         }
       });
       await _loadConversations();
     } on PostgrestException catch (error) {
-      _accountLoadFailed(error.message);
+      if (request == _accountsRequest) _accountLoadFailed(error.message);
     } catch (_) {
-      _accountLoadFailed('No se pudieron cargar los números de WhatsApp.');
+      if (request == _accountsRequest) _accountLoadFailed('No se pudieron cargar los números de WhatsApp.');
     }
   }
 
@@ -5225,6 +5237,7 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
       _conversations = [];
       _selectedConversationId = null;
       _messages = [];
+      _profileOpen = false;
     });
   }
 
@@ -5242,6 +5255,17 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
   void _subscribeToWhatsAppChanges() {
     _realtimeChannel = _client
         .channel('whatsapp-inbox-${widget.tenantId}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'whatsapp_bot_sessions',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'tenant_id',
+            value: widget.tenantId,
+          ),
+          callback: (_) => _loadConversations(),
+        )
         .onPostgresChanges(
           event: PostgresChangeEvent.all,
           schema: 'public',
@@ -5278,10 +5302,14 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
         .subscribe((status, error) {
           if (!mounted) return;
           if (status == RealtimeSubscribeStatus.subscribed) {
+            setState(() => _connected = true);
             _loadConversations();
           } else if (status == RealtimeSubscribeStatus.channelError ||
               status == RealtimeSubscribeStatus.timedOut) {
-            setState(() => _error = 'La conexión en tiempo real se interrumpió. Actualiza el chat mientras se reconecta.');
+            setState(() {
+              _connected = false;
+              _error = 'La conexión en tiempo real se interrumpió. Actualiza el chat mientras se reconecta.';
+            });
           }
         });
   }
@@ -5290,6 +5318,7 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
     bool preserveSelection = true,
     bool refreshMessages = true,
   }) async {
+    final request = ++_conversationsRequest;
     final accountId = _selectedAccountId;
     if (accountId == null) {
       if (mounted) {
@@ -5304,16 +5333,14 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
     }
     final previousSelection = _selectedConversationId;
     try {
-      final rows = await _client
-          .from('whatsapp_conversations')
-          .select('id, status, last_message_at, updated_at, whatsapp_contacts(display_name, profile_name, phone_number, whatsapp_user_id)')
-          .eq('tenant_id', widget.tenantId)
-          .eq('whatsapp_account_id', accountId)
-          .order('updated_at', ascending: false);
+      final rows = await _client.rpc('list_whatsapp_patient_conversations', params: {
+        'p_tenant_id': widget.tenantId,
+        'p_account_id': accountId,
+      });
       final conversations = (rows as List)
           .map((row) => Map<String, dynamic>.from(row as Map))
           .toList();
-      if (!mounted || accountId != _selectedAccountId) return;
+      if (!mounted || accountId != _selectedAccountId || request != _conversationsRequest) return;
       setState(() {
         _conversations = conversations;
         _loading = false;
@@ -5324,6 +5351,8 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
           _selectedConversationId = conversations.isEmpty
               ? null
               : conversations.first['id'] as String;
+          _messages = [];
+          _profileOpen = false;
         }
       });
       if (_selectedConversationId != null &&
@@ -5333,11 +5362,21 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
         );
       }
     } on PostgrestException catch (error) {
-      if (mounted) setState(() { _loading = false; _error = error.message; });
+      if (mounted && accountId == _selectedAccountId && request == _conversationsRequest) {
+        setState(() {
+          _loading = false;
+          _error = error.message;
+          _conversations = [];
+          _selectedConversationId = null;
+          _messages = [];
+          _profileOpen = false;
+        });
+      }
     }
   }
 
   Future<void> _loadMessages({bool showLoading = true}) async {
+    final request = ++_messagesRequest;
     final conversationId = _selectedConversationId;
     if (conversationId == null) {
       if (mounted) setState(() => _messages = []);
@@ -5348,12 +5387,12 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
       final rows = await _client
           .from('whatsapp_messages')
           .select(
-            'id, direction, message_type, body, created_at, provider_timestamp, delivery_status, delivery_error, source, media_id',
+            'id, direction, message_type, body, created_at, provider_timestamp, delivery_status, delivery_error, source, media_id, original_message_id',
           )
           .eq('tenant_id', widget.tenantId)
           .eq('conversation_id', conversationId)
           .order('created_at', ascending: true);
-      if (!mounted || conversationId != _selectedConversationId) return;
+      if (!mounted || conversationId != _selectedConversationId || request != _messagesRequest) return;
       setState(() {
         _messages = (rows as List)
             .map((row) => Map<String, dynamic>.from(row as Map))
@@ -5369,7 +5408,9 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
       });
       _scrollMessagesToBottom();
     } on PostgrestException catch (error) {
-      if (mounted) setState(() { _loadingMessages = false; _error = error.message; });
+      if (mounted && conversationId == _selectedConversationId && request == _messagesRequest) {
+        setState(() { _loadingMessages = false; _error = error.message; _messages = []; });
+      }
     }
 
   }
@@ -5400,7 +5441,10 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
         },
       );
       if (!mounted) return;
-      if (_messageController.text.trim() == message) _messageController.clear();
+      if (_selectedConversationId == conversationId &&
+          _messageController.text.trim() == message) {
+        _messageController.clear();
+      }
       await Future.wait([
         _loadConversations(refreshMessages: false),
         _loadMessages(showLoading: false),
@@ -5428,7 +5472,7 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
   }
 
   String _contactName(Map<String, dynamic> contact) =>
-      (contact['display_name'] ?? contact['profile_name'] ?? contact['phone_number'] ?? contact['whatsapp_user_id'] ?? 'Contacto') as String;
+      (contact['patient_name'] ?? contact['display_name'] ?? contact['profile_name'] ?? contact['phone_number'] ?? contact['whatsapp_user_id'] ?? 'Contacto') as String;
 
   String _formatDate(String? value) {
     if (value == null) return '';
@@ -5437,12 +5481,35 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
     return '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
   }
 
+  bool _isBot(Map<String, dynamic> conversation) =>
+      conversation['bot_enabled'] == true &&
+      ['running', 'waiting'].contains(conversation['bot_status']) &&
+      conversation['status'] != 'closed';
+
+  bool _matchesFilter(Map<String, dynamic> conversation, String filter) =>
+      switch (filter) {
+        'Bot' => _isBot(conversation),
+        'Humano' => !_isBot(conversation) && conversation['status'] != 'closed',
+        'Cerradas' => conversation['status'] == 'closed',
+        _ => true,
+      };
+
+  List<Map<String, dynamic>> get _visibleConversations =>
+      _conversations.where((conversation) {
+        final contact = _contact(conversation);
+        final query = _search.trim().toLowerCase();
+        return _matchesFilter(conversation, _filter) &&
+            (query.isEmpty ||
+                _contactName(contact).toLowerCase().contains(query) ||
+                (contact['phone_number'] as String? ?? '').contains(query));
+      }).toList();
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final showProfile = constraints.maxWidth >= 1050;
+        final showProfile = constraints.maxWidth >= 1120 && _profileOpen;
         final compact = constraints.maxWidth < 650;
         return Card(
           margin: EdgeInsets.zero,
@@ -5450,22 +5517,37 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
           child: SizedBox(
             width: double.infinity,
             height: constraints.maxHeight,
-            child: _loading
+            child: Column(children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                child: Row(children: [
+                  Expanded(child: Text('Centro de conversaciones WhatsApp', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold))),
+                  const SizedBox(width: 8),
+                  Icon(Icons.circle, size: 8, color: _connected ? const Color(0xFF25A65A) : theme.colorScheme.outline),
+                  const SizedBox(width: 6),
+                  Text(_connected ? 'En vivo' : 'Sin conexión en vivo', style: theme.textTheme.labelSmall),
+                ]),
+              ),
+              const Divider(height: 1),
+              Expanded(child: _loading
                 ? const Center(child: CircularProgressIndicator())
+                : _profileOpen && !showProfile
+                ? _contactProfile(theme)
                 : compact
                 ? (_mobileChatOpen ? _conversationPanel(theme, compact: true) : _conversationList(theme))
                 : Row(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      SizedBox(width: 300, child: _conversationList(theme)),
+                      SizedBox(width: (constraints.maxWidth * 0.32).clamp(300.0, 390.0), child: _conversationList(theme)),
                       const VerticalDivider(width: 1),
                       Expanded(child: _conversationPanel(theme)),
                       if (showProfile) ...[
                         const VerticalDivider(width: 1),
-                        SizedBox(width: 270, child: _contactProfile(theme)),
+                        SizedBox(width: 300, child: _contactProfile(theme)),
                       ],
                     ],
-                  ),
+                  )),
+            ]),
           ),
         );
       },
@@ -5473,13 +5555,14 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
   }
 
   Widget _conversationList(ThemeData theme) {
+    final visible = _visibleConversations;
     return Column(
       children: [
         Container(
-          color: theme.colorScheme.primaryContainer,
+          color: theme.colorScheme.surface,
           padding: const EdgeInsets.fromLTRB(18, 16, 12, 16),
           child: Row(children: [
-            Expanded(child: Text('Conversaciones', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold, color: theme.colorScheme.onPrimaryContainer))),
+            Expanded(child: Text('Pacientes', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold))),
             IconButton(tooltip: 'Actualizar', onPressed: _loadAccounts, icon: const Icon(Icons.refresh)),
           ]),
         ),
@@ -5510,6 +5593,10 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
                   _conversations = [];
                   _loading = true;
                   _mobileChatOpen = false;
+                  _profileOpen = false;
+                  _messageController.clear();
+                  _search = '';
+                  _filter = 'Todas';
                 });
                 _loadConversations(preserveSelection: false);
               },
@@ -5522,36 +5609,69 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
           ),
         if (_error != null)
           Padding(padding: const EdgeInsets.all(12), child: Text(_error!, style: TextStyle(color: theme.colorScheme.error))),
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Row(children: [_InboxFilter(label: 'Todas', selected: true), _InboxFilter(label: 'Pendientes'), _InboxFilter(label: 'Cerradas')]),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: TextField(
+            key: ValueKey('patient-search-$_selectedAccountId'),
+            onChanged: (value) => setState(() => _search = value),
+            decoration: InputDecoration(
+              hintText: 'Buscar nombre o teléfono...',
+              prefixIcon: const Icon(Icons.search),
+              isDense: true,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(24)),
+            ),
+          ),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          child: Row(children: [
+            for (final filter in ['Todas', 'Bot', 'Humano', 'Cerradas'])
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ChoiceChip(
+                  showCheckmark: false,
+                  label: Text('$filter ${_conversations.where((c) => _matchesFilter(c, filter)).length}'),
+                  selected: _filter == filter,
+                  onSelected: (_) => setState(() => _filter = filter),
+                ),
+              ),
+          ]),
         ),
         const Divider(height: 1),
         Expanded(
-          child: _conversations.isEmpty
-              ? const Center(child: Padding(padding: EdgeInsets.all(20), child: Text('Aún no hay conversaciones. Los mensajes entrantes aparecerán aquí.')))
+          child: visible.isEmpty
+              ? const Center(child: Padding(padding: EdgeInsets.all(20), child: Text('No hay conversaciones para mostrar con esta búsqueda o filtro.')))
               : ListView.separated(
-                  itemCount: _conversations.length,
+                  itemCount: visible.length,
                   separatorBuilder: (_, _) => const Divider(height: 1),
                   itemBuilder: (context, index) {
-                    final conversation = _conversations[index];
+                    final conversation = visible[index];
                     final contact = _contact(conversation);
                     final name = _contactName(contact);
                     return ListTile(
                       selected: conversation['id'] == _selectedConversationId,
-                      selectedTileColor: theme.colorScheme.primaryContainer.withValues(alpha: 0.45),
+                      selectedTileColor: const Color(0xFFEAF1FF),
                       onTap: () async {
                         setState(() {
                           _selectedConversationId = conversation['id'] as String;
                           _mobileChatOpen = true;
                           _messages = [];
+                          _loadingMessages = true;
+                          _profileOpen = false;
+                          _messageController.clear();
                         });
                         await _loadMessages();
                       },
                       leading: CircleAvatar(backgroundColor: theme.colorScheme.primary.withValues(alpha: 0.14), child: Text(name.substring(0, 1).toUpperCase())),
                       title: Text(name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                      subtitle: Text(contact['phone_number'] as String? ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
-                      trailing: Text(_formatDate(conversation['last_message_at'] as String?), style: theme.textTheme.labelSmall),
+                      subtitle: Text(conversation['preview'] as String? ?? (conversation['preview_type'] == null ? 'Sin mensajes' : '[Archivo adjunto]'), maxLines: 1, overflow: TextOverflow.ellipsis),
+                      trailing: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.end, children: [
+                        Text(_formatDate(conversation['last_message_at'] as String?), style: theme.textTheme.labelSmall),
+                        const SizedBox(height: 4),
+                        Text(conversation['status'] == 'closed' ? 'Cerrada' : _isBot(conversation) ? 'Bot' : 'Humano',
+                          style: theme.textTheme.labelSmall?.copyWith(color: _isBot(conversation) ? const Color(0xFF218C4E) : theme.colorScheme.onSurfaceVariant)),
+                      ]),
                     );
                   },
                 ),
@@ -5569,14 +5689,12 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
     final name = _contactName(contact);
     return Column(
       children: [
-        ListTile(
-          contentPadding: const EdgeInsets.symmetric(horizontal: 14),
-          leading: compact
-              ? BackButton(onPressed: () => setState(() => _mobileChatOpen = false))
-              : CircleAvatar(radius: 18, backgroundColor: theme.colorScheme.primary.withValues(alpha: 0.14), child: Text(name.substring(0, 1).toUpperCase(), style: const TextStyle(fontSize: 13))),
-          title: Text(name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-          subtitle: Text(contact['phone_number'] as String? ?? 'WhatsApp', style: const TextStyle(fontSize: 12)),
-          trailing: IconButton(tooltip: 'Actualizar mensajes', onPressed: _loadMessages, icon: const Icon(Icons.refresh)),
+        PatientChatHeader(
+          name: name,
+          phone: contact['phone_number'] as String? ?? '',
+          onBack: compact ? () => setState(() => _mobileChatOpen = false) : null,
+          onOpenProfile: () => setState(() => _profileOpen = !_profileOpen),
+          onRefresh: _loadMessages,
         ),
         const Divider(height: 1),
         ConversationBotControls(
@@ -5589,7 +5707,7 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
         Expanded(
           child: Container(
             width: double.infinity,
-            color: const Color(0xFFF8FAFC),
+            color: const Color(0xFFF1EEE8),
             padding: const EdgeInsets.all(14),
             child: _loadingMessages && _messages.isEmpty
                 ? const Center(child: CircularProgressIndicator())
@@ -5677,40 +5795,15 @@ class _WhatsAppBusinessInboxState extends State<_WhatsAppBusinessInbox> {
     if (conversation == null) return const SizedBox.shrink();
     final contact = _contact(conversation);
     final name = _contactName(contact);
-    return Column(children: [
-      ListTile(title: Text('Perfil del contacto', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold))),
-      const Divider(height: 1),
-      Padding(padding: const EdgeInsets.all(20), child: Column(children: [
-        CircleAvatar(radius: 38, backgroundColor: theme.colorScheme.primary.withValues(alpha: 0.14), child: Text(name.substring(0, 1).toUpperCase(), style: theme.textTheme.headlineSmall?.copyWith(color: theme.colorScheme.primary))),
-        const SizedBox(height: 12),
-        Text(name, style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
-        Text(contact['phone_number'] as String? ?? ''),
-        const SizedBox(height: 28),
-        const _ProfileValue(label: 'Canal', value: 'WhatsApp'),
-        _ProfileValue(label: 'Estado', value: conversation['status'] as String? ?? 'open'),
-      ])),
-    ]);
-  }
-}
-
-class _InboxFilter extends StatelessWidget {
-  const _InboxFilter({required this.label, this.selected = false});
-
-  final String label;
-  final bool selected;
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: Text(
-        label,
-        textAlign: TextAlign.center,
-        style: TextStyle(
-          color: selected ? Theme.of(context).colorScheme.primary : null,
-          fontWeight: selected ? FontWeight.bold : null,
-          fontSize: 12,
-        ),
-      ),
+    return PatientProfilePanel(
+      key: ValueKey('patient-${widget.tenantId}-${conversation['id']}'),
+      tenantId: widget.tenantId,
+      conversationId: conversation['id'] as String,
+      contactName: name,
+      phone: contact['phone_number'] as String? ?? '',
+      messages: _messages,
+      onClose: () => setState(() => _profileOpen = false),
+      onSaved: () => _loadConversations(refreshMessages: false),
     );
   }
 }
@@ -5739,32 +5832,6 @@ class _MessageBubble extends StatelessWidget {
         ],
       ),
       child: Text(text),
-    );
-  }
-}
-
-class _ProfileValue extends StatelessWidget {
-  const _ProfileValue({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Row(
-        children: [
-          Expanded(child: Text(label)),
-          Flexible(
-            child: Text(
-              value,
-              textAlign: TextAlign.end,
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-          ),
-        ],
-      ),
     );
   }
 }
