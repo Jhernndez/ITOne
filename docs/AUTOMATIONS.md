@@ -49,7 +49,7 @@ Responder desde ITONE o WhatsApp Business móvil pausa la conversación. Tambié
 
 Una acción externa ya enviada no se puede cancelar retroactivamente al tomar la conversación. No se inician nuevas acciones después de registrar la pausa.
 
-Solo los mensajes nuevos de entrada activan el bot. Historial, ediciones, estados y ecos no generan respuestas. Los mensajes no textuales pasan a atención humana. La recepción duplicada del mismo identificador no crea otra ejecución.
+Solo los mensajes nuevos de entrada activan el bot. Historial, ediciones, estados y ecos no generan respuestas. Las respuestas a botones del bot continúan la opción pendiente; los demás mensajes no textuales pasan a atención humana. La recepción duplicada del mismo identificador no crea otra ejecución.
 
 Los textos automáticos y manuales requieren una entrada de cliente dentro de las últimas 24 horas. Fuera de esa ventana se requiere una plantilla aprobada o una nueva entrada del cliente; el bot no intenta eludir la política de Meta.
 

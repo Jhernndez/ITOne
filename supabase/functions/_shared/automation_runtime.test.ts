@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { executeFlow, render, type RuntimeGraph, type RuntimeState, type RuntimeEffects } from "./automation_runtime.ts";
+import { executeFlow, render, type RuntimeGraph, type RuntimeState, type RuntimeEffects, type RuntimeReplyButton } from "./automation_runtime.ts";
 
 const state = (): RuntimeState => ({
   flow_id: "10000000-0000-0000-0000-000000000001", version: 1, node_id: "s",
@@ -19,12 +19,13 @@ const graph = (): RuntimeGraph => ({
 function effects() {
   const sent: string[] = [];
   const saved: RuntimeState[] = [];
+  const menus: (RuntimeReplyButton[] | undefined)[] = [];
   const adapter: RuntimeEffects = {
     save: (s) => { saved.push(structuredClone(s)); return Promise.resolve(); },
-    send: (text) => { sent.push(text); return Promise.resolve(); },
+    send: (text, _step, buttons) => { sent.push(text); menus.push(buttons); return Promise.resolve(); },
     api: () => Promise.resolve({ ok: true, status_code: 200, body: { id: 8 } }),
   };
-  return { adapter, sent, saved };
+  return { adapter, sent, saved, menus };
 }
 Deno.test("runtime persists a question before waiting, consumes input once and finishes", async () => {
   const s = state(), e = effects(), g = graph();
@@ -66,7 +67,8 @@ Deno.test("dynamic options expose at most three items, save the selected value a
     {id: "d", nombre: "Jueves"},
   ]}};
   await executeFlow(g, s, null, e.adapter);
-  assert.deepEqual(e.sent, ["Elige un horario\n1. Lunes\n2. Martes\n3. Miércoles"]);
+  assert.deepEqual(e.sent, ["Elige un horario"]);
+  assert.deepEqual(e.menus[0]?.map((b) => b.title), ["Lunes", "Martes", "Miércoles"]);
   await executeFlow(g, s, "4", e.adapter);
   assert.equal(s.status, "waiting");
   await executeFlow(g, s, "2", e.adapter);

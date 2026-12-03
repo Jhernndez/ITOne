@@ -19,10 +19,15 @@ export interface RuntimeState {
   status: "running" | "waiting" | "human" | "completed" | "error";
   steps: number;
 }
+export interface RuntimeReplyButton {
+  id: string;
+  title: string;
+}
+export type RuntimeInput = string | { text: string; replyId: string };
 export interface RuntimeEffects {
   save(state: RuntimeState): Promise<void>;
   capturePatient?(values: Record<string, string>, source: "bot" | "api"): Promise<void>;
-  send(text: string, step: number): Promise<void>;
+  send(text: string, step: number, buttons?: RuntimeReplyButton[]): Promise<void>;
   api(resourceId: string, query: Record<string, string | number | boolean | null>, body: RuntimeValue, step: number): Promise<RuntimeValue>;
 }
 
@@ -96,8 +101,32 @@ function dynamicOptions(n: RuntimeNode, variables: Record<string, RuntimeValue>)
   return choices;
 }
 
+function choicesFor(n: RuntimeNode, state: RuntimeState): {label: string; value: string}[] {
+  return n.config.options_mode === "dynamic" ? dynamicOptions(n, state.variables) :
+    (n.config.options ?? "").split("|").map((v) => v.trim()).filter(Boolean)
+      .map((value) => ({ label: value, value }));
+}
+
+async function sendChoices(
+  text: string, choices: {label: string}[], state: RuntimeState, effects: RuntimeEffects,
+) {
+  const native = choices.length >= 1 && choices.length <= 3 &&
+    Array.from(text).length <= 1024 && choices.every((c) =>
+      Array.from(c.label).length <= 20 && !/[\r\n*_~`]|\p{Extended_Pictographic}/u.test(c.label)
+    ) && new Set(choices.map((c) => c.label.toLocaleLowerCase())).size === choices.length;
+  const token = native ? crypto.randomUUID() : null;
+  if (token) state.variables._itone_button_token = token;
+  else delete state.variables._itone_button_token;
+  const message = native ? text : `${text}\n${choices.map((c, i) => `${i + 1}. ${c.label}`).join("\n")}`;
+  if (!text.trim() || Array.from(message).length > 4096) throw new Error("Mensaje vacío o demasiado largo");
+  await effects.save(state);
+  await effects.send(message, state.steps, token
+    ? choices.map((c, i) => ({ id: `itone:${token}:${i + 1}`, title: c.label }))
+    : undefined);
+}
+
 export async function executeFlow(
-  graph: RuntimeGraph, state: RuntimeState, input: string | null, effects: RuntimeEffects,
+  graph: RuntimeGraph, state: RuntimeState, input: RuntimeInput | null, effects: RuntimeEffects,
 ) {
   if (graph.schema !== 1 || graph.nodes.length > 60 || graph.edges.length > 180) {
     throw new Error("Formato de flujo no compatible");
@@ -113,46 +142,37 @@ export async function executeFlow(
     state.node_id = matches[0].to;
   };
   if (["human", "error", "completed"].includes(state.status)) return;
+  if (input !== null && typeof input !== "string" && state.status !== "waiting") return;
   if (state.status === "waiting") {
     if (input === null) return;
     const n = node();
     if (!["question", "options"].includes(n.kind)) throw new Error("Espera de respuesta no válida");
-    const text = input.trim();
-    if (n.kind === "options" && n.config.options_mode === "dynamic") {
-      const options = dynamicOptions(n, state.variables);
-      const choice = options.find((v, i) => v.label.toLocaleLowerCase() === text.toLocaleLowerCase() || String(i + 1) === text);
-      if (!choice) {
-        if (++state.steps > 1000) throw new Error("La sesión alcanzó el límite de 1000 pasos");
-        await effects.save(state);
-        await effects.send(`Selecciona una opción:\n${options.map((v, i) => `${i + 1}. ${v.label}`).join("\n")}`, state.steps);
-        await effects.save(state);
-        return;
-      }
-      state.variables[n.config.variable] = choice.value;
-      const captured = patientAnswer(n, choice.label);
-      if (Object.keys(captured).length) await effects.capturePatient?.(captured, "bot");
-      state.status = "running";
-      next("Siguiente");
-      await effects.save(state);
-    } else {
-    const options = (n.config.options ?? "").split("|").map((v) => v.trim()).filter(Boolean);
-    const choice = n.kind === "options"
-      ? options.find((v, i) => v.toLocaleLowerCase() === text.toLocaleLowerCase() || String(i + 1) === text)
-      : text;
+    const text = (typeof input === "string" ? input : input.text).trim();
+    const options = n.kind === "options" ? choicesFor(n, state) : [];
+    const choice = n.kind === "options" ? options.find((v, i) =>
+      typeof input === "string"
+        ? v.label.toLocaleLowerCase() === text.toLocaleLowerCase() || String(i + 1) === text
+        : typeof state.variables._itone_button_token === "string" &&
+          input.replyId === `itone:${state.variables._itone_button_token}:${i + 1}`
+    ) : typeof input === "string" && text ? { label: text, value: text } : undefined;
     if (!choice) {
       if (++state.steps > 1000) throw new Error("La sesión alcanzó el límite de 1000 pasos");
-      await effects.save(state);
-      await effects.send(`Selecciona una opción:\n${options.map((v, i) => `${i + 1}. ${v}`).join("\n")}`, state.steps);
+      if (n.kind === "options") {
+        await sendChoices("Selecciona una opción:", options, state, effects);
+      } else {
+        await effects.save(state);
+        await effects.send(render(n.config.text ?? "", state.variables), state.steps);
+      }
       await effects.save(state);
       return;
     }
-    state.variables[n.config.variable] = choice;
-    const captured = patientAnswer(n, choice);
+    state.variables[n.config.variable] = choice.value;
+    delete state.variables._itone_button_token;
+    const captured = patientAnswer(n, choice.label);
     if (Object.keys(captured).length) await effects.capturePatient?.(captured, "bot");
     state.status = "running";
-    next(n.kind === "options" ? choice : "Siguiente");
+    next(n.kind === "options" && n.config.options_mode !== "dynamic" ? choice.value : "Siguiente");
     await effects.save(state);
-    }
   }
   for (let count = 0; count < 30; count++) {
     if (++state.steps > 1000) throw new Error("La sesión alcanzó el límite de 1000 pasos");
@@ -164,22 +184,19 @@ export async function executeFlow(
       case "text":
       case "question":
       case "options": {
-        let text = render(n.config.text ?? "", state.variables);
+        const text = render(n.config.text ?? "", state.variables);
         if (n.kind === "options") {
-          if (n.config.options_mode === "dynamic") {
-            const options = dynamicOptions(n, state.variables);
-            if (!options.length) {
-              next("Sin opciones");
-              break;
-            }
-            text += `\n${options.map((s, i) => `${i + 1}. ${s.label}`).join("\n")}`;
-          } else {
-            text += `\n${(n.config.options ?? "").split("|").map((s, i) => `${i + 1}. ${s.trim()}`).join("\n")}`;
+          const options = choicesFor(n, state);
+          if (!options.length && n.config.options_mode === "dynamic") {
+            next("Sin opciones");
+            break;
           }
+          await sendChoices(text, options, state, effects);
+        } else {
+          if (!text.trim() || text.length > 4096) throw new Error("Mensaje vacío o demasiado largo");
+          await effects.save(state);
+          await effects.send(text, state.steps);
         }
-        if (!text.trim() || text.length > 4096) throw new Error("Mensaje vacío o demasiado largo");
-        await effects.save(state);
-        await effects.send(text, state.steps);
         if (n.kind === "text") next("Siguiente");
         else {
           state.status = "waiting";

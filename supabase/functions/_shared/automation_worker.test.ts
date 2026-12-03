@@ -18,6 +18,9 @@ Deno.test("worker authenticates, sends/persists once, completes skipped jobs and
   let session: Record<string, unknown> | null = null;
   let inboundText = "Hola";
   let patientCapture: unknown = null;
+  let interactiveMode = false;
+  let inboundReply: string | null = null;
+  let replyButtons: {id:string;title:string}[] = [];
   const savedStatuses: string[] = [];
   const graph: RuntimeGraph = {
     schema: 1, nodes: [{ id: "s", kind: "start", config: {} },
@@ -38,7 +41,17 @@ Deno.test("worker authenticates, sends/persists once, completes skipped jobs and
         assert.equal(body.to, "573001234567");
         assert.ok(!("recipient" in body));
       }
-      assert.equal(body.text.body, "Hola Empresa");
+      if (interactiveMode) {
+        assert.equal(body.type, "interactive");
+        assert.equal(body.interactive.type, "button");
+        assert.equal(body.interactive.body.text, "Elige una opción");
+        assert.ok(!body.text);
+        assert.deepEqual(body.interactive.action.buttons.map((b: {type:string}) => b.type), ["reply", "reply"]);
+        replyButtons = body.interactive.action.buttons.map((b: {reply:{id:string;title:string}}) => b.reply);
+        assert.deepEqual(replyButtons.map((b) => b.title), ["EPS", "Particular"]);
+      } else {
+        assert.equal(body.text.body, "Hola Empresa");
+      }
       if (uncertain) throw new TypeError("network disconnected after send");
       return reply({ messages: [{ id: "wamid.test" }] });
     }
@@ -80,7 +93,8 @@ Deno.test("worker authenticates, sends/persists once, completes skipped jobs and
         case "automation_flow_versions": return reply({ graph });
         case "whatsapp_messages":
           return reply(url.searchParams.has("id")
-            ? { body: inboundText, message_type: "text", provider_timestamp: new Date().toISOString() }
+            ? { body: inboundText, message_type: inboundReply ? "interactive" : "text",
+              interactive_reply_id: inboundReply, provider_timestamp: new Date().toISOString() }
             : [{ provider_timestamp: new Date().toISOString() }]);
       }
     } else {
@@ -128,6 +142,22 @@ Deno.test("worker authenticates, sends/persists once, completes skipped jobs and
     await run();
     assert.equal(sends, 4); assert.equal(persisted, 3);
     assert.equal(finished, "done"); assert.equal(effectStatus, "confirmed");
+    reset(); interactiveMode = true;
+    graph.nodes[1] = { id: "t", kind: "options", config: { text: "Elige una opción", variable: "tipo", options: "EPS|Particular" } };
+    graph.edges = [
+      { from: "s", port: "Siguiente", to: "t" },
+      { from: "t", port: "EPS", to: "e" }, { from: "t", port: "Particular", to: "e" },
+    ];
+    await run();
+    assert.equal(finished, "done");
+    assert.equal(savedStatuses.at(-1), "waiting");
+    claims = 0;
+    inboundReply = replyButtons[1].id;
+    inboundText = "Particular";
+    await run();
+    assert.equal(finished, "done");
+    assert.equal(savedStatuses.at(-1), "completed");
+    assert.deepEqual(patientCapture, { coverage: "Particular" });
   } finally {
     globalThis.fetch = original;
     env.forEach((key, i) => before[i] === undefined ? Deno.env.delete(key) : Deno.env.set(key, before[i]!));

@@ -50,7 +50,7 @@ async function processJob(client: SupabaseClient, job: Job) {
     if (!contact || !(contact.phone_number ?? contact.whatsapp_user_id)) throw new Error("Contacto no disponible");
     const recipient = messageRecipient(contact, job.account_id);
     const inbound = job.message_id ? checked(await client.from("whatsapp_messages")
-      .select("body,message_type,provider_timestamp,created_at").eq("id", job.message_id)
+      .select("body,message_type,interactive_reply_id,provider_timestamp,created_at").eq("id", job.message_id)
       .eq("tenant_id", job.tenant_id).eq("conversation_id", job.conversation_id).single()) : null;
     const latest = checked(await client.from("whatsapp_messages").select("provider_timestamp,created_at")
       .eq("tenant_id", job.tenant_id).eq("conversation_id", job.conversation_id)
@@ -81,7 +81,9 @@ async function processJob(client: SupabaseClient, job: Job) {
     const save = async (s: RuntimeState) => {
       await rpc(client, "save_whatsapp_bot_session", { p_job_id: job.id, p_lease: job.lease, p_state: s });
     };
-    if (inbound && inbound.message_type !== "text") {
+    const buttonReply = inbound?.message_type === "interactive" &&
+      typeof inbound.interactive_reply_id === "string" && inbound.interactive_reply_id.length > 0;
+    if (inbound && inbound.message_type !== "text" && !buttonReply) {
       state.status = "human";
       await save(state);
       return;
@@ -98,14 +100,16 @@ async function processJob(client: SupabaseClient, job: Job) {
         .eq("job_id", job.id).eq("step", effectStep));
       effectStep = null;
     };
-    await executeFlow(graph, state, inbound?.body ?? null, {
+    await executeFlow(graph, state, buttonReply
+      ? { text: inbound.body ?? "", replyId: inbound.interactive_reply_id }
+      : inbound?.body ?? null, {
       save,
       capturePatient: async (values, source) => {
         await rpc(client, "capture_whatsapp_patient_profile", {
           p_job_id: job.id, p_lease: job.lease, p_values: values, p_source: source,
         });
       },
-      send: async (text, step) => {
+      send: async (text, step, buttons) => {
         if (Date.now() - Date.parse(timestamp) >= 24 * 60 * 60 * 1000) {
           throw new Error("La ventana de atención de WhatsApp expiró");
         }
@@ -115,7 +119,13 @@ async function processJob(client: SupabaseClient, job: Job) {
             method: "POST",
             headers: { Authorization: `Bearer ${account.access_token}`, "Content-Type": "application/json" },
             body: JSON.stringify({ messaging_product: "whatsapp", ...recipient,
-              type: "text", text: { body: text, preview_url: false } }),
+              ...(buttons ? {
+                type: "interactive",
+                interactive: {
+                  type: "button", body: { text },
+                  action: { buttons: buttons.map((reply) => ({ type: "reply", reply })) },
+                },
+              } : { type: "text", text: { body: text, preview_url: false } }) }),
             signal: AbortSignal.timeout(15000),
           },
         );
@@ -130,7 +140,8 @@ async function processJob(client: SupabaseClient, job: Job) {
         if (typeof providerId !== "string") throw new Error("WhatsApp no confirmó el envío; requiere revisión");
         checked(await client.from("whatsapp_messages").upsert({
           tenant_id: job.tenant_id, conversation_id: job.conversation_id, whatsapp_account_id: job.account_id,
-          provider_message_id: providerId, direction: "outbound", message_type: "text", body: text,
+          provider_message_id: providerId, direction: "outbound", message_type: buttons ? "interactive" : "text",
+          body: buttons ? `${text}\n${buttons.map((button) => `- ${button.title}`).join("\n")}` : text,
           delivery_status: "accepted", source: "cloud_api", provider_timestamp: new Date().toISOString(),
         }, { onConflict: "whatsapp_account_id,provider_message_id", ignoreDuplicates: true }));
         checked(await client.from("whatsapp_conversations").update({

@@ -72,6 +72,30 @@ actualizacion se aplican directamente al chat, sin esperar consultas completas
 consecutivas; la reconexion recarga los datos. Esto reduce demoras de UI, pero
 no acelera ni elimina restricciones de entrega de Meta.
 
+### Botones de respuesta del bot
+
+Los bloques Opciones envian botones nativos de respuesta en WhatsApp cuando hay
+entre una y tres opciones, cada titulo tiene hasta 20 caracteres sin formato ni
+emoji y el mensaje tiene hasta 1024 caracteres. Para mas opciones, titulos largos
+o mensajes mayores se conserva el menu numerado completo, sin truncar horarios.
+Tambien se puede responder escribiendo el texto o numero de la opcion. No cambia
+la version del flujo ni sus conexiones.
+
+Las respuestas de botones se vinculan al menu concreto que las genero. Un boton
+antiguo o de otro menu no puede completar una pregunta de documento ni elegir
+una opcion actual por coincidencia de nombre; el bot vuelve a pedir la respuesta.
+Si no hay una pregunta pendiente, el boton antiguo no inicia otro recorrido.
+Una eleccion valida continua el flujo y completa la ficha igual que una respuesta
+escrita. ITONE conserva una representacion legible del menu en su historial.
+No se reintenta como texto un envio de botones rechazado o incierto.
+
+Antes de desplegar webhook/worker, aplicar
+`20261203185000_whatsapp_reply_buttons.sql`. Desplegar primero el webhook y
+despues el worker para recibir las respuestas antes de empezar a enviar botones,
+ambas funciones con
+`--no-verify-jwt`, conservando la verificacion de firma de Meta y el secreto
+interno del worker. La migracion no activa bots ni reenvia mensajes anteriores.
+
 ### Bandeja de salud y ficha del paciente
 
 La bandeja incluye busqueda por nombre/telefono y filtros Todas, Bot, Humano y

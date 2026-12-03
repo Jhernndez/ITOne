@@ -46,7 +46,7 @@ export function extractMessageBody(message: ObjectValue): string | null {
     case "button": return text(content.text) ?? "[Respuesta de botón]";
     case "interactive": {
       const reply = text(object(content.button_reply).title) ?? text(object(content.list_reply).title);
-      return reply ? `[Respuesta: ${reply}]` : "[Mensaje interactivo recibido]";
+      return reply ?? "[Mensaje interactivo recibido]";
     }
     case "reaction": return text(content.emoji) ? `[Reacción: ${content.emoji}]` : "[Reacción recibida]";
     case "system": return text(content.body) ?? "[Notificación del sistema]";
@@ -80,6 +80,7 @@ export interface NormalizedMessage {
   original_message_id: string | null;
   media_id?: string | null;
   media_mime_type?: string | null;
+  interactive_reply_id?: string | null;
 }
 
 export function normalizeMessages(field: string, value: ObjectValue): NormalizedMessage[] {
@@ -113,6 +114,9 @@ export function normalizeMessages(field: string, value: ObjectValue): Normalized
         direction === "outbound" ? "sent" : "accepted",
       source,
       original_message_id: text(object(message.edit ?? message.revoke).original_message_id),
+      ...(message.type === "interactive" ? {
+        interactive_reply_id: text(object(object(message.interactive).button_reply).id),
+      } : {}),
       ...(message.type === "image" || message.type === "sticker" ? {
         media_id: text(object(message[String(message.type)]).id),
         media_mime_type: text(object(message[String(message.type)]).mime_type),
