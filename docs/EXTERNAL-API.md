@@ -78,6 +78,11 @@ protecciones operativas y de acceso habituales de Supabase.
 
 Solo se permiten dominios HTTPS públicos en el puerto 443. La resolución IPv4
 se comprueba y fija en la conexión, con verificación TLS del nombre original.
+El transporte abre TCP a la IP validada con `Deno.connect` y negocia TLS para
+el dominio original con `Deno.startTls`. Envía HTTP/1.1 con `Host` original;
+no usa el callback `lookup` de `node:https`, no implementado por Edge Runtime.
+`http-parser-js` procesa respuestas fragmentadas, chunked o delimitadas por
+cierre de conexión, con cabeceras limitadas a 32 KiB.
 Se bloquean IP privadas/reservadas, URLs con credenciales, rutas que cambien
 origen o naveguen hacia arriba y todas las redirecciones. IPv6-only no está
 soportado. La solicitud JSON se limita a 64 KiB, la respuesta a 256 KiB y el
@@ -86,3 +91,7 @@ conocidos, pero no se deben devolver ni almacenar datos sensibles de negocio
 innecesariamente. No hay reintentos de mutaciones. La ejecución requiere acceso
 de red y DNS desde el runtime de Supabase Edge; no se necesita acceso directo a
 la base de datos desde el proveedor externo.
+
+Al modificar el transporte compartido, desplegar tanto `manage-internal-api`
+como `whatsapp-bot-worker`. Una sesión detenida sigue pausada hasta que un
+operador la reactive; desplegar no repite operaciones ni envía mensajes.

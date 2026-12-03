@@ -1,4 +1,4 @@
-import { EventEmitter } from "node:events";
+import { Buffer } from "node:buffer";
 import {
   authHeaders,
   executeExternalRequest,
@@ -197,67 +197,74 @@ Deno.test("all write methods return HTTP rejection but propagate ambiguous failu
 
 Deno.test("outbound transport pins checked DNS, blocks redirects and limits response", async () => {
   let requests = 0;
-  let status = 200;
-  let bytes = 2;
+  let closed = 0;
+  const encoder = new TextEncoder();
+  let response = encoder.encode(
+    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+  );
+  let written: Uint8Array[] = [];
   const dependencies = {
     resolve: async () => [{ address: "8.8.8.8", family: 4 }],
     timeoutMs: 100,
-    request: (
-      _url: URL,
-      options: { lookup: Function; agent: unknown },
-      callback: Function,
-    ) => {
+    connect: async (address: string, hostname: string) => {
       requests++;
+      assert(address === "8.8.8.8", "TCP must connect to the checked IP");
       assert(
-        options.agent === false,
-        "connections must not reuse unpinned sockets",
+        hostname === "example.com",
+        "TLS must verify the original hostname",
       );
-      options.lookup(
-        "example.com",
-        {},
-        (_err: unknown, address: string) => assert(address === "8.8.8.8"),
-      );
-      const req = new EventEmitter() as EventEmitter & {
-        end: () => void;
-        destroy: () => void;
+      let offset = 0;
+      written = [];
+      return {
+        write: async (data: Uint8Array) => {
+          const count = Math.min(7, data.length);
+          written.push(data.slice(0, count));
+          return count;
+        },
+        read: async (buffer: Uint8Array) => {
+          if (offset === response.length) return null;
+          const count = Math.min(buffer.length, response.length - offset);
+          buffer.set(response.subarray(offset, offset + count));
+          offset += count;
+          return count;
+        },
+        close: () => {
+          closed++;
+        },
       };
-      req.destroy = () => {};
-      req.end = () =>
-        queueMicrotask(() => {
-          const response = new EventEmitter() as EventEmitter & {
-            statusCode: number;
-            destroy: () => void;
-          };
-          response.statusCode = status;
-          response.destroy = () => {};
-          callback(response);
-          if (status === 200) {
-            response.emit("data", new Uint8Array(bytes));
-            response.emit("end");
-          }
-        });
-      return req;
     },
-  } as unknown as NonNullable<Parameters<typeof sendExternalApiRequest>[4]>;
+  };
   const url = new URL("https://example.com");
-  assert(
-    (await sendExternalApiRequest(url, "GET", {}, undefined, dependencies))
-      .status === 200,
+  const result = await sendExternalApiRequest(
+    url,
+    "POST",
+    { "content-type": "application/json" },
+    '"é"',
+    dependencies,
   );
-  status = 302;
+  assert(result.status === 200 && result.text === "{}");
+  const request = Buffer.concat(written).toString("utf8");
+  assert(request.startsWith("POST / HTTP/1.1\r\n"));
+  assert(request.includes("\r\nhost: example.com\r\n"));
+  assert(request.includes("\r\ncontent-length: 4\r\n"));
+  assert(request.endsWith('\r\n\r\n"é"'));
+  response = encoder.encode(
+    "HTTP/1.1 302 Found\r\nLocation: https://other.example\r\nContent-Length: 0\r\n\r\n",
+  );
   await rejects(() =>
     sendExternalApiRequest(url, "GET", {}, undefined, dependencies)
   );
   assert(requests === 2, "redirect must not trigger another request");
-  status = 200;
-  bytes = 256 * 1024 + 1;
+  response = encoder.encode(
+    "HTTP/1.1 200 OK\r\nContent-Length: 262145\r\n\r\n" + "x".repeat(262145),
+  );
   await rejects(() =>
     sendExternalApiRequest(url, "GET", {}, undefined, dependencies)
   );
-  dependencies.resolve = (async () => [{
+  dependencies.resolve = async () => [{
     address: "127.0.0.1",
     family: 4,
-  }]) as unknown as typeof dependencies.resolve;
+  }];
   await rejects(() =>
     sendExternalApiRequest(url, "GET", {}, undefined, dependencies)
   );
@@ -266,10 +273,10 @@ Deno.test("outbound transport pins checked DNS, blocks redirects and limits resp
     "private DNS must be rejected before connecting",
   );
   dependencies.timeoutMs = 1;
-  dependencies.resolve = (async () => {
+  dependencies.resolve = async () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     return [{ address: "8.8.8.8", family: 4 }];
-  }) as unknown as typeof dependencies.resolve;
+  };
   await rejects(() =>
     sendExternalApiRequest(url, "GET", {}, undefined, dependencies)
   );
@@ -278,6 +285,127 @@ Deno.test("outbound transport pins checked DNS, blocks redirects and limits resp
     Number(requests) === 3,
     "timed out DNS must never send a late request",
   );
+  assert(
+    closed === 3,
+    "all opened connections must be closed, including failed requests",
+  );
+});
+
+Deno.test("outbound transport reads chunked, fragmented and EOF responses and rejects truncation", async () => {
+  const encoder = new TextEncoder();
+  let response =
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n";
+  const dependencies = {
+    resolve: async () => [{ address: "8.8.8.8", family: 4 }],
+    timeoutMs: 1000,
+    connect: async () => {
+      const bytes = encoder.encode(response);
+      let offset = 0;
+      return {
+        write: async (data: Uint8Array) => data.length,
+        read: async (buffer: Uint8Array) => {
+          if (offset === bytes.length) return null;
+          const count = Math.min(3, bytes.length - offset);
+          buffer.set(bytes.subarray(offset, offset + count));
+          offset += count;
+          return count;
+        },
+        close: () => {},
+      };
+    },
+  };
+  const send = () =>
+    sendExternalApiRequest(
+      new URL("https://example.com"),
+      "GET",
+      {},
+      undefined,
+      dependencies,
+    );
+  assert((await send()).text === "{}");
+  response =
+    "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+  assert((await send()).text === "{}");
+  response = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + "x".repeat(17000);
+  assert((await send()).text === "x".repeat(17000));
+  response = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n{}";
+  await rejects(send);
+  response = "HTTP/1.1 200 OK\r\nX-Large: " + "x".repeat(33 * 1024) +
+    "\r\n\r\n";
+  await rejects(send);
+});
+
+Deno.test("outbound connection failures preserve uncertain outcomes without retry or late writes", async () => {
+  for (const phase of ["connect", "write", "read"]) {
+    let attempts = 0;
+    let closed = 0;
+    const dependencies = {
+      resolve: async () => [{ address: "8.8.8.8", family: 4 }],
+      timeoutMs: 100,
+      connect: async () => {
+        attempts++;
+        if (phase === "connect") throw new Error("private diagnostic detail");
+        return {
+          write: async (bytes: Uint8Array) => {
+            if (phase === "write") throw new Error("private diagnostic detail");
+            return bytes.length;
+          },
+          read: async (): Promise<number | null> => {
+            throw new Error("private diagnostic detail");
+          },
+          close: () => {
+            closed++;
+          },
+        };
+      },
+    };
+    try {
+      await sendExternalApiRequest(
+        new URL("https://example.com"),
+        "POST",
+        {},
+        "{}",
+        dependencies,
+      );
+      throw new Error("expected failure");
+    } catch (error) {
+      assert(error instanceof ExternalApiError);
+      assert(error.outcome === (phase === "connect" ? "not_sent" : "unknown"));
+      assert(!error.message.includes("private diagnostic"));
+    }
+    assert(attempts === 1);
+    assert(closed === (phase === "connect" ? 0 : 1));
+  }
+  let writes = 0;
+  let closed = 0;
+  const dependencies = {
+    resolve: async () => [{ address: "8.8.8.8", family: 4 }],
+    timeoutMs: 1,
+    connect: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return {
+        write: async (data: Uint8Array) => {
+          writes++;
+          return data.length;
+        },
+        read: async () => null,
+        close: () => {
+          closed++;
+        },
+      };
+    },
+  };
+  await rejects(() =>
+    sendExternalApiRequest(
+      new URL("https://example.com"),
+      "POST",
+      {},
+      "{}",
+      dependencies,
+    )
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert(writes === 0 && closed === 1);
 });
 
 Deno.test("automation requires resource enablement and explicit write opt-in, scoped by tenant", async () => {

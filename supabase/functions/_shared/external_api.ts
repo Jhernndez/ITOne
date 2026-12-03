@@ -1,5 +1,6 @@
 import { lookup } from "node:dns/promises";
-import { request as httpsRequest } from "node:https";
+import { Buffer } from "node:buffer";
+import { HTTPParser } from "npm:http-parser-js@0.5.10";
 import { isIP } from "node:net";
 
 export class ExternalApiError extends Error {
@@ -187,26 +188,56 @@ export function mergeCredentials(
   return config;
 }
 
-// DNS is resolved once, checked, and pinned via Node's lookup callback. TLS still
-// verifies the original hostname; redirects are never followed.
+type ApiConnection = Pick<Deno.Conn, "read" | "write" | "close">;
+
+function closeConnection(connection: ApiConnection) {
+  try {
+    connection.close();
+  } catch (error) {
+    if (!(error instanceof Deno.errors.BadResource)) throw error;
+  }
+}
+
+async function connectPinnedTls(
+  address: string,
+  hostname: string,
+): Promise<ApiConnection> {
+  const tcp = await Deno.connect({ hostname: address, port: 443 });
+  try {
+    return await Deno.startTls(tcp, {
+      hostname,
+      alpnProtocols: ["http/1.1"],
+    });
+  } catch (error) {
+    closeConnection(tcp);
+    throw error;
+  }
+}
+
+// Connect to the checked IP, but verify TLS and send Host for the original
+// domain. Edge Runtime does not support node:https's custom lookup callback.
 export async function sendExternalApiRequest(
   url: URL,
   method: string,
   headers: Record<string, string>,
   body?: string,
   dependencies: {
-    resolve: typeof lookup;
-    request: typeof httpsRequest;
+    resolve: (
+      hostname: string,
+      options: { all: true; family: 4 },
+    ) => Promise<{ address: string; family: number }[]>;
+    connect: typeof connectPinnedTls;
     timeoutMs: number;
   } = {
     resolve: lookup,
-    request: httpsRequest,
+    connect: connectPinnedTls,
     timeoutMs: timeout,
   },
 ): Promise<{ status: number; text: string }> {
   let timer: ReturnType<typeof setTimeout>;
-  let req: ReturnType<typeof httpsRequest> | undefined;
+  let connection: ApiConnection | undefined;
   let expired = false;
+  let sent = false;
   try {
     return await Promise.race([
       (async () => {
@@ -234,88 +265,112 @@ export async function sendExternalApiRequest(
             400,
           );
         }
-        return await new Promise<{ status: number; text: string }>(
-          (resolve, reject) => {
-            req = dependencies.request(url, {
-              method,
-              headers,
-              family: 4,
-              agent: false,
-              lookup: (_host, _options, callback) =>
-                callback(null, addresses[0].address, 4),
-            }, (response) => {
-              const status = response.statusCode ?? 502;
-              if (status >= 300 && status < 400) {
-                response.destroy();
-                reject(
-                  new ExternalApiError(
-                    "Redirección bloqueada",
-                    502,
-                    "responded",
-                  ),
-                );
-                return;
-              }
-              const chunks: Uint8Array[] = [];
-              let size = 0;
-              response.on("data", (chunk: Uint8Array) => {
-                size += chunk.length;
-                if (size > maxResponse) {
-                  response.destroy();
-                  reject(
-                    new ExternalApiError(
-                      "Respuesta externa demasiado grande",
-                      502,
-                      "responded",
-                    ),
-                  );
-                } else chunks.push(chunk);
-              });
-              response.on("error", () =>
-                reject(
-                  new ExternalApiError(
-                    "Error leyendo la respuesta externa",
-                    502,
-                    "unknown",
-                  ),
-                ));
-              response.on("end", () =>
-                resolve({
-                  status,
-                  text: Buffer.concat(chunks).toString("utf8"),
-                }));
-            });
-            req.on("error", () =>
-              reject(
-                new ExternalApiError(
-                  "No se pudo conectar con la API externa",
-                  502,
-                  "unknown",
-                ),
-              ));
-            if (body !== undefined) {
-              req.write(body);
-            }
-            req.end();
-          },
+        connection = await dependencies.connect(
+          addresses[0].address,
+          url.hostname,
         );
+        if (expired) {
+          closeConnection(connection);
+          throw new ExternalApiError("Tiempo de espera agotado", 504);
+        }
+        const requestHeaders = new Headers(headers);
+        requestHeaders.set("host", url.host);
+        requestHeaders.set("connection", "close");
+        requestHeaders.set("accept-encoding", "identity");
+        const payload = new TextEncoder().encode(body ?? "");
+        requestHeaders.set("content-length", String(payload.length));
+        const head = `${method} ${url.pathname}${url.search} HTTP/1.1\r\n` +
+          [...requestHeaders].map(([key, value]) => `${key}: ${value}\r\n`)
+            .join("") +
+          "\r\n";
+        const request = Buffer.concat([Buffer.from(head), payload]);
+        let written = 0;
+        sent = true;
+        while (written < request.length) {
+          const count = await connection.write(request.subarray(written));
+          if (count <= 0) throw new Error("Conexión cerrada durante el envío");
+          written += count;
+        }
+        const parser = new HTTPParser(HTTPParser.RESPONSE);
+        parser.maxHeaderSize = 32 * 1024;
+        let status = 0;
+        let complete = false;
+        let size = 0;
+        const chunks: Uint8Array[] = [];
+        parser[HTTPParser.kOnHeadersComplete] = (info) => {
+          if (info.statusCode === 101 || info.upgrade) {
+            throw new ExternalApiError(
+              "Cambio de protocolo bloqueado",
+              502,
+              "responded",
+            );
+          }
+          if (info.statusCode < 200) return;
+          status = info.statusCode;
+          if (status >= 300 && status < 400) {
+            throw new ExternalApiError(
+              "Redirección bloqueada",
+              502,
+              "responded",
+            );
+          }
+        };
+        parser[HTTPParser.kOnBody] = (chunk, offset, length) => {
+          size += length;
+          if (size > maxResponse) {
+            throw new ExternalApiError(
+              "Respuesta externa demasiado grande",
+              502,
+              "responded",
+            );
+          }
+          chunks.push(Uint8Array.from(chunk.subarray(offset, offset + length)));
+        };
+        parser[HTTPParser.kOnMessageComplete] = () => {
+          if (status >= 200) complete = true;
+        };
+        const buffer = new Uint8Array(16 * 1024);
+        while (!complete) {
+          const count = await connection.read(buffer);
+          if (count === null) {
+            const error = parser.finish();
+            if (error) throw error;
+            if (!complete) throw new Error("Respuesta HTTP incompleta");
+          } else {
+            const result = parser.execute(
+              Buffer.from(buffer.buffer, buffer.byteOffset, count),
+            );
+            if (result instanceof Error) throw result;
+          }
+        }
+        return { status, text: Buffer.concat(chunks).toString("utf8") };
       })(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           expired = true;
-          req?.destroy();
+          if (connection) closeConnection(connection);
           reject(
             new ExternalApiError(
               "Tiempo de espera agotado",
               504,
-              req ? "unknown" : "not_sent",
+              sent ? "unknown" : "not_sent",
             ),
           );
         }, dependencies.timeoutMs);
       }),
     ]);
+  } catch (error) {
+    if (error instanceof ExternalApiError) throw error;
+    throw new ExternalApiError(
+      sent
+        ? "Error comunicándose con la API externa"
+        : "No se pudo conectar con la API externa",
+      502,
+      sent ? "unknown" : "not_sent",
+    );
   } finally {
     clearTimeout(timer!);
+    if (connection) closeConnection(connection);
   }
 }
 
