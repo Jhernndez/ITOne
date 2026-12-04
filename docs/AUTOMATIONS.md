@@ -39,97 +39,20 @@ paciente. Un bloque Inicio puede incluir `audio_message`: responde a un audio
 sin consumir la respuesta pendiente. No aplica durante una pausa humana, no
 transcribe el audio ni reintenta un envío incierto.
 
-## Demostración de citas ficticias
+## API externa y agenda
 
-En Automatizaciones, **Crear demo de citas** instala una API separada para la empresa y prepara un borrador, sin publicarlo ni activar el bot. Usa únicamente `DEMO-001` o `DEMO-002` como identificaciones ficticias; nunca introduzcas datos de pacientes reales. Los horarios son simulados, están en hora de Bogotá y se muestran como máximo tres. La elección asigna o cambia la cita ficticia inmediatamente; si el paciente no existe, no hay cupos o ocurre un rechazo, el flujo deriva a atención humana. La reserva impide asignar el mismo horario a dos pacientes y conserva la anterior si el horario nuevo ya fue ocupado.
+La API y agenda temporales de demostración se retiraron. La vista Agenda no
+consulta citas hasta que se implemente una integración con el sistema externo.
+La eliminación no modifica flujos, versiones ni activaciones existentes: los
+bloques que referencian recursos eliminados requieren reconfiguración con la
+API externa, y pueden detener el bot hasta publicar y activar una nueva versión.
+El recordatorio por inactividad específico de la demo también se retiró.
 
-El botón **Probar automatización** no llama a la API ni reserva: usa respuestas ficticias configuradas en los bloques API. Para ejecutar la API de prueba, usa los recursos DEMO desde Integraciones o activa explícitamente el flujo en un número. La demostración no se conecta a ninguna IPS. Una integración real requiere las especificaciones de esa IPS, autenticación, verificación de identidad adicional a la cédula, autorización, tratamiento de datos y validación de disponibilidad y conflictos.
-
-El bloque API ofrece **Configurar datos visualmente** para asociar nombres de parámetros con texto fijo o variables del flujo. El modo JSON sigue disponible para estructuras o tipos avanzados. Las opciones dinámicas seleccionan una lista de la respuesta, el campo a mostrar y el identificador que se guardará; sus salidas son **Siguiente** y **Sin opciones**. La lista y sus campos dependen del contrato de cada API y no se descubren automáticamente.
-
-Tras instalar o reinstalar la demo, **Agenda** muestra los horarios ficticios y los pacientes asignados para esa empresa; el botón de actualización vuelve a consultar los datos. El flujo nuevo permite programar o reprogramar, y también cancelar. Los nombres de pacientes y profesionales son inventados y las identificaciones usan el prefijo `DEMO-`; la agenda no consulta ni modifica la plataforma de una IPS. Los flujos guardados anteriormente no cambian: crea un nuevo borrador de demo para utilizar la opción de cancelación.
-
-## Proceso temporal de Sana basado en el documento de WhatsApp
-
-**Crear flujo de Sana** amplía la integración temporal existente en el mismo
-Supabase y guarda un borrador editable, sin publicar ni activar números.
-No reemplaza borradores, versiones ni reservas de la demo simple anterior.
-Usa pacientes ficticios compartidos con esa integración y tablas adicionales
-para solicitudes, cupos y citas del proceso completo. No es una IPS ni una
-historia clínica: no utilizar documentos, órdenes o datos personales reales.
-
-El paciente indica su EPS (o Particular) y su documento. La búsqueda verifica
-ambos dentro de la empresa; no se limita a Sanitas. La EPS, nombre y categoría
-vienen del registro temporal, no se deducen del chat. Para una EPS distinta de
-Sanitas o para particulares no se inventan tarifas/copagos.
-
-Recorridos incluidos:
-
-- Valoración: datos ficticios de contacto, foto vertical completa de la orden
-  (no PDF) y validación humana. La API exige una imagen recibida en ese chat
-  después de crear la solicitud; la legibilidad y el contenido los revisa el
-  agente, no un OCR.
-- Continuidad: consulta de la última sesión y derivación para renovar la orden
-  cuando han pasado más de 30 días. Las órdenes domiciliarias y la UAP Sanitas
-  diferente a Calle 80/Suba siguen las indicaciones del documento.
-- Días/franjas: lunes a viernes o sábado; sábados solo 6–10 y 10–14.
-  Valoración entre semana más terapias en sábado requiere aceptación explícita.
-  La espera para valoración el sábado queda registrada y requiere seguimiento
-  humano; no se envían mensajes proactivos sin una plantilla aprobada.
-- Preagenda transaccional: toma todos los cupos de la programación o ninguno.
-  El número de terapias procede del registro ficticio (`authorized_sessions`,
-  cinco en los ejemplos), no de una decisión clínica del bot. Solo **Sí,
-  confirmo todo** cambia las citas a Activa y actualiza la ficha.
-- Rechazo de confirmación o ajuste: conserva la preagenda y pasa a validación
-  humana. Si el paciente deja de responder a la confirmación, pasa a Validaciones
-  tras 30 minutos acumulados de lunes a viernes de 7:00 a 17:00, hora de Bogotá.
-  Noches y fines de semana no cuentan. El cron revisa cada minuto, respeta las
-  pausas humanas y los trabajos pendientes, y reinicia el conteo con una nueva
-  entrada del paciente. No envía mensajes ni confirma/cancela citas.
-  Se aplica solo al nodo de confirmación con `inactivity_review=business_30m`
-  y un `timeout_review_node` de tipo Revisión; no a cualquier pregunta del bot.
-- Cancelación/reprogramación: lista todas las citas activas, fija su selección
-  y cambia únicamente esa cita. Requiere al menos cuatro horas de anticipación,
-  de lunes a viernes entre 7:00 y 17:00, hora de Bogotá. Reprogramar conserva
-  la cita original hasta confirmar el reemplazo y vuelve a comprobar la regla.
-  Una valoración no se mueve después de las terapias ya activas.
-
-Las recomendaciones Sanitas reproducen las categorías del documento: titular/
-exento, A, B (Local 203) y C ($16.850 por las primeras cinco terapias).
-El importe de A/B no se inventa. Deben revisarse con Sana antes de cualquier
-integración real. No se cancelan programas automáticamente por inasistencias:
-la API temporal no recibe eventos de asistencia.
-
-Casos disponibles:
-
-| Documento ficticio | EPS/atención | Caso |
-| --- | --- | --- |
-| DEMO-001 | Sanitas | Titular |
-| DEMO-002 | Sanitas | Categoría A |
-| DEMO-003 | EPS Ejemplo | Otra EPS |
-| DEMO-004 | Sanitas | Orden domiciliaria |
-| DEMO-005 | Sanitas | Última sesión hace más de 30 días |
-| DEMO-006 | Sanitas | Otra UAP |
-| DEMO-007 | Particular | Tarifa pendiente de confirmar por el equipo |
-| DEMO-008 | Sanitas | Categoría B |
-| DEMO-009 | Sanitas | Categoría C |
-
-La integración conserva su clave por empresa en el servidor. Los recursos
-`POST /salud/consultar`, `crear`, `datos`, `validar-orden`, `citas`, `seleccionar`,
-`preagendar`, `confirmar`, `cancelar`, `espera` y `observar` son operaciones
-reales contra esas tablas temporales. Las escrituras tienen idempotencia por
-empresa, acción y contenido. Un rechazo de negocio devuelve error HTTP; nunca
-se confirma una reserva solo porque la solicitud llegó al servidor.
-
-Desde Agenda se puede abrir el número y la conversación exactos de una solicitud,
-respetando los permisos del usuario.
-
-Despliegue: aplicar `20261203210000_health_appointments.sql` y
-`20261203211000_health_confirmation_timeout.sql`, desplegar
-`demo-appointments` y `whatsapp-bot-worker` conservando su autenticación y
-publicar el frontend. Para sustituir esta agenda por el sistema de pacientes,
-crear recursos con su contrato real y actualizar el borrador/mapeos; no activar
-números ni migrar datos reales automáticamente.
+El bloque API ofrece **Configurar datos visualmente** para asociar parámetros
+con texto fijo o variables; el modo JSON permite estructuras avanzadas. Las
+opciones dinámicas dependen del contrato de cada API y no se descubren
+automáticamente. Una integración real requiere autenticación, verificación de
+identidad, autorización, protección de datos y validación de disponibilidad.
 
 ## Control humano y límites
 
@@ -188,7 +111,7 @@ el despertar inmediato.
 
 ## Despliegue
 
-Aplicar en orden las migraciones de flujos y recursos API, incluida `20261106193000_expand_automation_canvas.sql`, `20261125170000_whatsapp_automation_runtime.sql`, `20261125171000_whatsapp_automation_scheduler.sql`, `20261127170000_automation_flow_lifecycle.sql`, `20261127180000_bot_worker_read_permissions.sql`, `20261127181000_dynamic_automation_options.sql` y `20261127182000_demo_appointments.sql`. Desplegar `demo-appointments` sin verificación JWT del gateway: la instalación valida la sesión de administrador y la API de prueba autentica su clave por empresa; nunca exponer la clave de servicio.
+Aplicar en orden las migraciones de flujos y recursos API, incluida `20261106193000_expand_automation_canvas.sql`, `20261125170000_whatsapp_automation_runtime.sql`, `20261125171000_whatsapp_automation_scheduler.sql`, `20261127170000_automation_flow_lifecycle.sql`, `20261127180000_bot_worker_read_permissions.sql`, `20261127181000_dynamic_automation_options.sql` y `20261204170000_remove_demo_appointments.sql`. Las migraciones anteriores de la demo se mantienen como historial.
 
 Configurar un secreto aleatorio `WHATSAPP_BOT_WORKER_SECRET` en Edge Function Secrets y el mismo valor en Vault con nombre `itone_bot_worker_secret`. Guardar la URL absoluta de `/functions/v1/whatsapp-bot-worker` en Vault como `itone_bot_worker_url`. No guardar estos valores en Git ni exponerlos a Flutter.
 
@@ -199,6 +122,6 @@ La conexión efectiva sigue dependiendo de la autorización y elegibilidad del n
 ## Pruebas
 
 ```powershell
-deno test --no-lock --allow-read --allow-env supabase\functions\_shared\automation_runtime.test.ts supabase\functions\_shared\demo_appointments.test.ts supabase\tests\whatsapp_bot_test.ts supabase\tests\automation_flows_test.ts supabase\tests\automation_flow_lifecycle_test.ts supabase\tests\demo_appointments_test.ts
+deno test --no-lock --allow-read --allow-env supabase\functions\_shared\automation_runtime.test.ts supabase\tests\whatsapp_bot_test.ts supabase\tests\automation_flows_test.ts supabase\tests\automation_flow_lifecycle_test.ts supabase\tests\demo_appointments_test.ts
 flutter test --no-pub test\bot_controls_test.dart test\flow_builder_test.dart test\flow_graph_test.dart test\api_mapping_dialog_test.dart
 ```

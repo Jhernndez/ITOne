@@ -33,39 +33,6 @@ class FlowVersion {
 class FlowRepository {
   FlowRepository(this.client);
   final SupabaseClient client;
-  Future<Map<String, String>> installHealthFlow(String tenantId) async {
-    final response = await client.functions.invoke(
-      'demo-appointments/instalar-salud',
-      body: {'tenant_id': tenantId},
-    );
-    final data = Map<String, dynamic>.from(response.data as Map);
-    if (response.status < 200 ||
-        response.status >= 300 ||
-        data['error'] != null) {
-      throw FunctionException(status: response.status, details: data);
-    }
-    return Map<String, String>.from(data['resources'] as Map);
-  }
-
-  Future<({String lookup, String reserve, String cancel})>
-  installAppointmentDemo(String tenantId) async {
-    final response = await client.functions.invoke(
-      'demo-appointments/instalar',
-      body: {'tenant_id': tenantId},
-    );
-    final data = Map<String, dynamic>.from(response.data as Map);
-    if (response.status < 200 ||
-        response.status >= 300 ||
-        data['error'] != null) {
-      throw FunctionException(status: response.status, details: data);
-    }
-    return (
-      lookup: data['lookup_id'] as String,
-      reserve: data['reserve_id'] as String,
-      cancel: data['cancel_id'] as String,
-    );
-  }
-
   Future<List<Map<String, dynamic>>> apiResources(String tenantId) => client
       .from('tenant_api_resources')
       .select('id,name,http_method')

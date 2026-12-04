@@ -8,7 +8,6 @@ import 'services/browser_notifications.dart';
 import 'services/whatsapp_signup.dart';
 import 'features/tenant_users/tenant_users_panel.dart';
 import 'features/automations/flow_builder.dart';
-import 'features/automations/demo_agenda.dart';
 import 'features/automations/bot_controls.dart';
 import 'features/automations/validation_queue.dart';
 import 'features/automations/validation_queue_panel.dart';
@@ -2349,7 +2348,6 @@ class _TenantOperationsShellState extends State<TenantOperationsShell> {
               role: _role,
               validationConversation: _validationConversation,
               conversationOpenRequest: _conversationOpenRequest,
-              onOpenConversation: _openConversation,
               flowFullscreen: flowFullscreen,
               onToggleFlowFullscreen: () => setState(() {
                 _flowFullscreen = !_flowFullscreen;
@@ -2549,7 +2547,6 @@ class _TenantModuleContent extends StatelessWidget {
     required this.role,
     required this.flowFullscreen,
     required this.onToggleFlowFullscreen,
-    required this.onOpenConversation,
     this.validationConversation,
     this.conversationOpenRequest = 0,
   });
@@ -2561,7 +2558,6 @@ class _TenantModuleContent extends StatelessWidget {
   final VoidCallback onToggleFlowFullscreen;
   final ({String accountId, String conversationId})? validationConversation;
   final int conversationOpenRequest;
-  final void Function(String accountId, String conversationId) onOpenConversation;
 
   @override
   Widget build(BuildContext context) {
@@ -2652,10 +2648,8 @@ class _TenantModuleContent extends StatelessWidget {
                 if (module.label == 'Clientes') const _DemoClientsPage(),
                 if (module.label == 'Tickets') const _DemoTicketsPage(),
                 if (module.label == 'Agenda')
-                  DemoAgenda(
-                    key: ValueKey(tenant['id']),
-                    tenantId: tenant['id'] as String,
-                    onOpenConversation: onOpenConversation,
+                  const Text(
+                    'La agenda de demostración ya no está disponible. Conecta una API externa para consultar citas.',
                   ),
                 if (module.label == 'Reportes') const _DemoReportsPage(),
                 if (isUsers)

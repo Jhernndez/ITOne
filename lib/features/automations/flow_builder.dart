@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'flow_graph.dart';
-import 'health_flow_template.dart';
 import 'api_mapping_dialog.dart';
 import 'flow_backup_files.dart';
 import 'flow_repository.dart';
@@ -235,94 +234,6 @@ class _FlowBuilderState extends State<FlowBuilder> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _fit();
     });
-  }
-
-  Future<void> _appointmentDemo() async {
-    if (_busy || !widget.canEdit || !await _discard() || !mounted) return;
-    final accepted = await _confirm(
-      'Crear demostración de citas',
-      'Instala una API de prueba aislada para esta empresa con pacientes y citas ficticios. La reserva de prueba se ejecuta automáticamente al elegir horario. El flujo no se publica ni activa automáticamente. No uses datos personales.',
-      'Crear demostración',
-    );
-    if (!accepted || !mounted) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-      _notice = null;
-    });
-    try {
-      final resources = await _repository.installAppointmentDemo(
-        widget.tenantId,
-      );
-      if (!mounted) return;
-      setState(() {
-        _saved = null;
-        _name.text = 'DEMO - Citas ficticias';
-        _graph = FlowGraph.demoAppointments(
-          resources.lookup,
-          resources.reserve,
-          resources.cancel,
-        );
-        _selected = null;
-        _connecting = null;
-        _changed();
-        _notice = 'Demostración creada. Guarda el borrador; no contiene pacientes reales.';
-      });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _fit();
-      });
-    } catch (error) {
-      if (mounted) {
-        setState(
-          () => _error = 'No se pudo crear la demostración: ${_failure(error)}',
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _healthFlow() async {
-    if (_busy || !widget.canEdit || !await _discard() || !mounted) return;
-    final accepted = await _confirm(
-      'Crear flujo de Sana',
-      'Amplía la agenda temporal de esta empresa con EPS, solicitudes, preagendas y citas ficticias. '
-          'Guarda el flujo del documento de Sana con revisión humana de la orden, confirmación y cancelación de una cita. '
-          'No conecta una IPS real, no publica ni activa bots y no cancela por falta de confirmación. Usa solo datos ficticios.',
-      'Crear borrador',
-    );
-    if (!accepted || !mounted) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-      _notice = null;
-    });
-    try {
-      final resources = await _repository.installHealthFlow(widget.tenantId);
-      final graph = healthAppointmentTemplate(resources);
-      final errors = graph.validate();
-      if (errors.isNotEmpty) throw FormatException(errors.join('\n'));
-      final saved = await _repository.save(
-        widget.tenantId,
-        null,
-        'Sana - Proceso de salud temporal',
-        graph,
-      );
-      if (!mounted) return;
-      setState(() {
-        _flows = [saved, ..._flows];
-        _select(saved);
-        _notice = 'Flujo de Sana guardado como borrador con API temporal. No está publicado ni activo.';
-      });
-    } catch (error) {
-      if (mounted) {
-        setState(
-          () => _error = 'No se pudo crear el flujo de Sana: ${_failure(error)}',
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
   }
 
   void _add(FlowKind kind, {Offset? at}) {
@@ -815,14 +726,6 @@ class _FlowBuilderState extends State<FlowBuilder> {
                   OutlinedButton(
                     onPressed: _busy ? null : _new,
                     child: const Text('Nuevo flujo'),
-                  ),
-                  OutlinedButton(
-                    onPressed: _busy ? null : _appointmentDemo,
-                    child: const Text('Crear demo de citas'),
-                  ),
-                  OutlinedButton(
-                    onPressed: _busy ? null : _healthFlow,
-                    child: const Text('Crear flujo de Sana'),
                   ),
                 ],
                 OutlinedButton(
