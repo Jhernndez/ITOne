@@ -41,12 +41,44 @@ transcribe el audio ni reintenta un envío incierto.
 
 ## API externa y agenda
 
-La API y agenda temporales de demostración se retiraron. La vista Agenda no
-consulta citas hasta que se implemente una integración con el sistema externo.
-La eliminación no modifica flujos, versiones ni activaciones existentes: los
-bloques que referencian recursos eliminados requieren reconfiguración con la
-API externa, y pueden detener el bot hasta publicar y activar una nueva versión.
-El recordatorio por inactividad específico de la demo también se retiró.
+La API y agenda temporales de demostración se retiraron. La eliminación no
+modifica flujos, versiones ni activaciones existentes: los bloques que
+referencian recursos eliminados requieren reconfiguración con la API externa, y
+pueden detener el bot hasta publicar y activar una nueva versión. El
+recordatorio por inactividad específico de la demo también se retiró.
+
+### Vista Agenda
+
+La Agenda siempre muestra un calendario con vistas Semana, Mes y Año, flechas de
+navegación y botón «Hoy». El administrador elige el **origen de la agenda** de
+la empresa (`tenant_agenda_settings`, una fila por empresa):
+
+- **Sin origen**: el calendario se muestra vacío.
+- **API externa**: el botón «Configurar API» abre un asistente visual que usa los
+  recursos ya creados en Integraciones:
+  1. *Citas* (GET, obligatorio): parámetros de rango (por ejemplo
+     `?desde=2026-12-01&hasta=2026-12-31`, solo fecha o fecha y hora con zona),
+     parámetro de filtro opcional y campos de cada cita (identificador, inicio,
+     fin, título, doctor, estado, detalle). «Probar y detectar campos» ejecuta el
+     recurso con el mes actual y sugiere la lista y los campos.
+  2. *Filtro* (GET, opcional): por ejemplo `GET /doctores`; define el valor que
+     se envía y el texto que se muestra. Aparece como selector en la Agenda.
+  3. *Crear citas* (POST/PUT/PATCH, opcional): nombres de los campos del cuerpo
+     JSON para inicio, fin, motivo, doctor y notas (fechas ISO con zona).
+  4. *Cancelar citas* (POST/PATCH/DELETE, opcional): parámetro del identificador
+     en la URL o en el cuerpo.
+- **Outlook / Microsoft 365** y **Google Calendar**: aparecen como
+  «próximamente». Requieren registrar una aplicación OAuth (Microsoft Entra ID o
+  Google Cloud) y guardar sus secretos en el servidor; aún no están habilitados.
+
+Todos los miembros activos de la empresa ven la agenda y pueden crear o cancelar
+citas cuando el origen lo permite; solo el administrador cambia el origen y la
+configuración. Las peticiones se ejecutan en la Edge Function `agenda`, que
+reutiliza las protecciones de recursos API (HTTPS público, sin redirecciones,
+10 s, 256 KB y credenciales solo en el servidor). Se muestran como máximo 500
+citas por consulta y un rango de hasta 400 días. Crear y cancelar envían una
+clave de idempotencia; si el resultado es incierto (tiempo de espera tras
+enviar) la app no reintenta y pide revisar la agenda antes de repetir.
 
 ### Configurar un bloque Ejecutar API
 
@@ -163,11 +195,11 @@ el despertar inmediato.
 
 ## Despliegue
 
-Aplicar en orden las migraciones de flujos y recursos API, incluida `20261106193000_expand_automation_canvas.sql`, `20261125170000_whatsapp_automation_runtime.sql`, `20261125171000_whatsapp_automation_scheduler.sql`, `20261127170000_automation_flow_lifecycle.sql`, `20261127180000_bot_worker_read_permissions.sql`, `20261127181000_dynamic_automation_options.sql` y `20261204170000_remove_demo_appointments.sql`. Las migraciones anteriores de la demo se mantienen como historial.
+Aplicar en orden las migraciones de flujos y recursos API, incluida `20261106193000_expand_automation_canvas.sql`, `20261125170000_whatsapp_automation_runtime.sql`, `20261125171000_whatsapp_automation_scheduler.sql`, `20261127170000_automation_flow_lifecycle.sql`, `20261127180000_bot_worker_read_permissions.sql`, `20261127181000_dynamic_automation_options.sql` y `20261204170000_remove_demo_appointments.sql`. Las migraciones anteriores de la demo se mantienen como historial. La Agenda requiere `20261212120000_agenda_sources.sql`.
 
 Configurar un secreto aleatorio `WHATSAPP_BOT_WORKER_SECRET` en Edge Function Secrets y el mismo valor en Vault con nombre `itone_bot_worker_secret`. Guardar la URL absoluta de `/functions/v1/whatsapp-bot-worker` en Vault como `itone_bot_worker_url`. No guardar estos valores en Git ni exponerlos a Flutter.
 
-Desplegar `whatsapp-bot-worker` sin verificación JWT (autentica exclusivamente su secreto de worker), `whatsapp-webhook` sin JWT (valida firma de Meta), `send-whatsapp-message` y `manage-internal-api`. No activar bots durante el despliegue. El diagnóstico de Platform solo indica si el secreto del worker está configurado, no revela su valor.
+Desplegar `whatsapp-bot-worker` sin verificación JWT (autentica exclusivamente su secreto de worker), `whatsapp-webhook` sin JWT (valida firma de Meta), `send-whatsapp-message`, `manage-internal-api` y `agenda`. No activar bots durante el despliegue. El diagnóstico de Platform solo indica si el secreto del worker está configurado, no revela su valor.
 
 La conexión efectiva sigue dependiendo de la autorización y elegibilidad del número en Meta; desplegar este motor no resuelve restricciones de propiedad del portafolio.
 

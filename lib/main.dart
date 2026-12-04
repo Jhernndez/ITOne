@@ -8,6 +8,7 @@ import 'services/browser_notifications.dart';
 import 'services/password_recovery_marker.dart';
 import 'services/whatsapp_signup.dart';
 import 'features/tenant_users/tenant_users_panel.dart';
+import 'features/agenda/agenda_page.dart';
 import 'features/automations/flow_builder.dart';
 import 'features/automations/bot_controls.dart';
 import 'features/automations/validation_queue.dart';
@@ -2724,6 +2725,8 @@ class _TenantModuleContent extends StatelessWidget {
                       ? 'Administra el equipo y su acceso a ${tenant['name']}.'
                       : isAutomations
                       ? 'Prueba respuestas automáticas sin enviar mensajes reales.'
+                      : module.label == 'Agenda'
+                      ? 'Citas de ${tenant['name']} desde el origen configurado.'
                       : 'Módulo preparado para ${tenant['name']}.',
                 ),
                 const SizedBox(height: 28),
@@ -2737,8 +2740,10 @@ class _TenantModuleContent extends StatelessWidget {
                 if (module.label == 'Clientes') const _DemoClientsPage(),
                 if (module.label == 'Tickets') const _DemoTicketsPage(),
                 if (module.label == 'Agenda')
-                  const Text(
-                    'La agenda de demostración ya no está disponible. Conecta una API externa para consultar citas.',
+                  AgendaPage(
+                    key: ValueKey('agenda-${tenant['id']}'),
+                    tenantId: tenant['id'] as String,
+                    canConfigure: role == 'tenant_admin',
                   ),
                 if (module.label == 'Reportes') const _DemoReportsPage(),
                 if (isUsers)
