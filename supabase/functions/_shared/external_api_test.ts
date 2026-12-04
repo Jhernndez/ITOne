@@ -111,22 +111,31 @@ Deno.test("credentials validated and redacted, result retains upstream status", 
   assert(filtered.ok && filtered.status_code === 200);
 });
 
-Deno.test("editing preserves blank credentials only for the same authentication type", async () => {
+Deno.test("editing preserves credentials only for the same origin and authentication type", async () => {
   const existing = {
+    base_url: "https://example.com/api",
     auth_type: "api_key",
     auth_config: { header_name: "X-Key", header_value: "secret" },
   };
-  const saved = mergeCredentials("api_key", {
-    header_name: "",
-    header_value: "",
-  }, existing);
+  const base = "https://EXAMPLE.com:443/other";
+  const saved = mergeCredentials(
+    "api_key",
+    {
+      header_name: "",
+      header_value: "",
+    },
+    base,
+    existing,
+  );
   assert(saved.header_name === "X-Key" && saved.header_value === "secret");
-  assert(Object.keys(mergeCredentials("none", {}, existing)).length === 0);
-  await rejects(() =>
-    mergeCredentials("bearer_token", { token: "" }, existing)
+  assert(
+    Object.keys(mergeCredentials("none", {}, base, existing)).length === 0,
   );
   await rejects(() =>
-    mergeCredentials("api_key", { token: "secret" }, existing)
+    mergeCredentials("bearer_token", { token: "" }, base, existing)
+  );
+  await rejects(() =>
+    mergeCredentials("api_key", { token: "secret" }, base, existing)
   );
   await rejects(() =>
     executeExternalRequest(
@@ -141,6 +150,131 @@ Deno.test("editing preserves blank credentials only for the same authentication 
       { n: NaN },
     )
   );
+});
+
+Deno.test("changing origin discards old credentials until complete replacements are supplied", async () => {
+  const base = "https://new.example.com/api";
+  for (
+    const [type, oldConfig, replacement] of [
+      ["api_key", { header_name: "X-Key", header_value: "old" }, {
+        header_name: "X-New",
+        header_value: "new",
+      }],
+      ["bearer_token", { token: "old" }, { token: "new" }],
+      ["basic", { username: "old-user", password: "old" }, {
+        username: "new-user",
+        password: "new",
+      }],
+    ] as const
+  ) {
+    for (
+      const oldBase of [
+        "https://old.example.com",
+        "http://new.example.com",
+        "https://new.example.com:8443",
+        "not a URL",
+      ]
+    ) {
+      const existing = {
+        base_url: oldBase,
+        auth_type: type,
+        auth_config: oldConfig,
+      };
+      const cleared = mergeCredentials(type, {}, base, existing);
+      assert(Object.keys(cleared).length === 0);
+      const blank = { ...existing, base_url: base, auth_config: cleared };
+      assert(Object.keys(mergeCredentials(type, {}, base, blank)).length === 0);
+      const saved = mergeCredentials(type, replacement, base, existing);
+      assert(JSON.stringify(saved) === JSON.stringify(replacement));
+      const restored = mergeCredentials(type, replacement, base, blank);
+      assert(JSON.stringify(restored) === JSON.stringify(replacement));
+      const integration = {
+        base_url: base,
+        auth_type: type,
+        auth_config: cleared,
+        enabled: true,
+      };
+      let sent = false;
+      try {
+        await executeExternalRequest(
+          integration,
+          { path: "/", http_method: "GET" },
+          undefined,
+          undefined,
+          undefined,
+          async () => {
+            sent = true;
+            return { status: 200, text: "{}" };
+          },
+        );
+        throw new Error("expected missing-credentials failure");
+      } catch (error) {
+        assert(
+          error instanceof ExternalApiError && error.outcome === "not_sent",
+        );
+      }
+      assert(!sent, "connection test must not send without new credentials");
+    }
+  }
+  const old = {
+    base_url: "https://old.example.com",
+    auth_type: "api_key",
+    auth_config: { header_name: "X-Key", header_value: "old" },
+  };
+  await rejects(() =>
+    mergeCredentials("api_key", { header_name: "X-New" }, base, old)
+  );
+  await rejects(() => mergeCredentials("api_key", {}, base));
+  await rejects(() =>
+    mergeCredentials("api_key", {}, "http://new.example.com", old)
+  );
+  await rejects(() =>
+    mergeCredentials("api_key", {}, "https://new.example.com:8443", old)
+  );
+});
+
+Deno.test("manual and bot resource execution stop before sending with cleared credentials", async () => {
+  const db = {
+    from(table: string) {
+      const builder = {
+        select: (_: string) => builder,
+        eq: (_: string, __: string) => builder,
+        maybeSingle: () =>
+          Promise.resolve({
+            data: table === "tenant_api_resources"
+              ? {
+                integration_id: "integration",
+                enabled: true,
+                http_method: "GET",
+                path: "/",
+                enabled_for_automation: true,
+                allow_automation_writes: false,
+              }
+              : {
+                base_url: "https://new.example.com",
+                auth_type: "bearer_token",
+                auth_config: {},
+                enabled: true,
+              },
+            error: null,
+          }),
+      };
+      return builder;
+    },
+  };
+  for (const automation of [false, true]) {
+    try {
+      await executeExternalResource(db, {
+        tenantId: "tenant",
+        resourceId: "resource",
+        automation,
+      });
+      throw new Error("expected missing-credentials failure");
+    } catch (error) {
+      assert(error instanceof ExternalApiError && error.outcome === "not_sent");
+      assert(error.message === "Credenciales incompletas o inválidas");
+    }
+  }
 });
 
 Deno.test("all write methods return HTTP rejection but propagate ambiguous failures without retry", async () => {
@@ -248,13 +382,30 @@ Deno.test("outbound transport pins checked DNS, blocks redirects and limits resp
   assert(request.includes("\r\nhost: example.com\r\n"));
   assert(request.includes("\r\ncontent-length: 4\r\n"));
   assert(request.endsWith('\r\n\r\n"é"'));
-  response = encoder.encode(
-    "HTTP/1.1 302 Found\r\nLocation: https://other.example\r\nContent-Length: 0\r\n\r\n",
-  );
-  await rejects(() =>
-    sendExternalApiRequest(url, "GET", {}, undefined, dependencies)
-  );
-  assert(requests === 2, "redirect must not trigger another request");
+  for (const status of [301, 302, 303, 307, 308]) {
+    response = encoder.encode(
+      `HTTP/1.1 ${status} Redirect\r\nLocation: https://other.example\r\nContent-Length: 0\r\n\r\n`,
+    );
+    const before = requests;
+    try {
+      await sendExternalApiRequest(
+        url,
+        "GET",
+        { authorization: "Bearer secret" },
+        undefined,
+        dependencies,
+      );
+      throw new Error("expected redirect rejection");
+    } catch (error) {
+      assert(
+        error instanceof ExternalApiError && error.outcome === "responded",
+      );
+    }
+    assert(
+      requests === before + 1,
+      "redirect must not trigger another request",
+    );
+  }
   response = encoder.encode(
     "HTTP/1.1 200 OK\r\nContent-Length: 262145\r\n\r\n" + "x".repeat(262145),
   );
@@ -269,7 +420,7 @@ Deno.test("outbound transport pins checked DNS, blocks redirects and limits resp
     sendExternalApiRequest(url, "GET", {}, undefined, dependencies)
   );
   assert(
-    Number(requests) === 3,
+    Number(requests) === 7,
     "private DNS must be rejected before connecting",
   );
   dependencies.timeoutMs = 1;
@@ -282,11 +433,11 @@ Deno.test("outbound transport pins checked DNS, blocks redirects and limits resp
   );
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert(
-    Number(requests) === 3,
+    Number(requests) === 7,
     "timed out DNS must never send a late request",
   );
   assert(
-    closed === 3,
+    closed === 7,
     "all opened connections must be closed, including failed requests",
   );
 });

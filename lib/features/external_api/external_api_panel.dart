@@ -249,7 +249,7 @@ class _ExternalApiPanelState extends State<ExternalApiPanel> {
                   ),
                   if (item != null)
                     const Text(
-                      'Deja las credenciales vacías para conservarlas si no cambias el tipo.',
+                      'Deja las credenciales vacías para conservarlas solo si no cambias el tipo ni el origen de la URL. Si cambia el origen, se eliminan y debes configurar credenciales nuevas antes de ejecutar.',
                     ),
                   if (type == 'api_key')
                     TextField(

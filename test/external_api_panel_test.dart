@@ -170,6 +170,7 @@ void main() {
         find.textContaining('Deja las credenciales vacías'),
         findsOneWidget,
       );
+      expect(find.textContaining('Si cambia el origen'), findsOneWidget);
       final token = tester.widget<TextField>(
         find.widgetWithText(TextField, 'Token'),
       );

@@ -80,7 +80,7 @@ Deno.serve(async (request) => {
         const { data: existing, error } = await admin.from(
           "tenant_api_integrations",
         )
-          .select("auth_type,auth_config").eq("id", id).eq(
+          .select("base_url,auth_type,auth_config").eq("id", id).eq(
             "tenant_id",
             tenantId,
           ).maybeSingle();
@@ -93,6 +93,7 @@ Deno.serve(async (request) => {
       const config = mergeCredentials(
         type,
         input.auth_config ?? {},
+        base,
         existingIntegration,
       );
       const payload = {

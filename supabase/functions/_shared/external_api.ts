@@ -160,7 +160,12 @@ export function authHeaders(
 export function mergeCredentials(
   type: string,
   incoming: unknown,
-  existing?: { auth_type: string; auth_config: Record<string, unknown> },
+  baseUrl: string,
+  existing?: {
+    base_url: string;
+    auth_type: string;
+    auth_config: Record<string, unknown>;
+  },
 ): Record<string, unknown> {
   const allowed: Record<string, string[]> = {
     none: [],
@@ -174,9 +179,12 @@ export function mergeCredentials(
   if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
     throw new ExternalApiError("Credenciales inválidas");
   }
-  const config = existing?.auth_type === type
-    ? { ...existing.auth_config }
-    : {};
+  const origin = safeBaseUrl(baseUrl).origin;
+  const sameOrigin = existing !== undefined &&
+    URL.canParse(existing.base_url) &&
+    new URL(existing.base_url).origin === origin;
+  const preserve = sameOrigin && existing?.auth_type === type;
+  const config = preserve ? { ...existing.auth_config } : {};
   for (const [key, value] of Object.entries(incoming)) {
     if (!allowed[type].includes(key) || typeof value !== "string") {
       throw new ExternalApiError("Credenciales inválidas");
@@ -184,7 +192,10 @@ export function mergeCredentials(
     if (value !== "") config[key] = value;
   }
   if (type === "none") return {};
-  authHeaders(type, config);
+  // An origin change may be saved without credentials; execution still requires them.
+  if (!existing || (sameOrigin && !preserve) || Object.keys(config).length) {
+    authHeaders(type, config);
+  }
   return config;
 }
 

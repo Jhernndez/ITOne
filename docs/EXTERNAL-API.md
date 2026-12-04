@@ -6,8 +6,12 @@ del tenant. Crear una integración con nombre, URL base HTTPS pública y
 autenticación opcional (API key en cabecera, bearer o Basic); añadir recursos
 con ruta relativa y método GET, POST, PUT, PATCH o DELETE. Editar o eliminar
 desde la tarjeta. Al editar, dejar las credenciales vacías conserva sus valores
-si el tipo de autenticación no cambia. Al cambiarlo se requieren las nuevas.
-Nunca se muestran las credenciales guardadas.
+solo si no cambian el tipo de autenticación ni el origen de la URL (protocolo,
+dominio y puerto). Si cambia el origen, se eliminan las credenciales anteriores;
+se pueden introducir las nuevas al guardar o después. Mientras falten, tanto
+la prueba de conexión como la ejecución manual y el bot se detienen antes de
+enviar la solicitud. Una integración configurada sin autenticación no necesita
+credenciales. Nunca se muestran las credenciales guardadas.
 Las configuraciones antiguas `oauth2` no son compatibles con este ejecutor:
 deben cambiarse explícitamente a un tipo admitido antes de poder guardarlas o
 ejecutarlas.
