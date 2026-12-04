@@ -72,11 +72,14 @@ tratar la selección como no confiable y llamar al helper con el tenant real.
 
 ## Seguridad y despliegue
 
-Aplicar `20261106210000_external_api_security.sql` y desplegar la función
-`manage-internal-api` junto con sus módulos compartidos. La migración reemplaza
+Aplicar `20261106210000_external_api_security.sql` y
+`20261204180000_external_api_service_write_permissions.sql` y desplegar la
+función `manage-internal-api` junto con sus módulos compartidos. La primera migración reemplaza
 el permiso SELECT de tabla por permisos de columnas explícitos para que
 `auth_config` no sea legible por usuarios autenticados; las credenciales se
 modifican exclusivamente mediante la función con comprobación de administrador.
+La segunda concede al rol de servicio los permisos de escritura necesarios
+para crear y editar integraciones, sin concederlos al navegador.
 La base de datos conserva las credenciales para realizar las llamadas: usar las
 protecciones operativas y de acceso habituales de Supabase.
 

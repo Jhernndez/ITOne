@@ -44,7 +44,10 @@ Deno.test("external API migration preserves secrets and enforces tenant grants a
       alter table public.tenant_api_integrations enable row level security;
       alter table public.tenant_api_resources enable row level security;
       grant select,insert,update,delete on public.tenant_api_integrations,public.tenant_api_resources
-        to authenticated,service_role;
+        to authenticated;
+      grant select (id,tenant_id,base_url,auth_type,auth_config,enabled)
+        on public.tenant_api_integrations to service_role;
+      grant select on public.tenant_api_resources to service_role;
       -- Reproduce the old ineffective column revoke under a table grant.
       revoke select(auth_config),insert(auth_config),update(auth_config)
         on public.tenant_api_integrations from authenticated;
@@ -277,7 +280,44 @@ Deno.test("external API migration preserves secrets and enforces tenant grants a
       )).rows[0].auth_config,
       { token: "existing-secret" },
     );
+    const create = `insert into tenant_api_integrations
+      (tenant_id,name,base_url,auth_type,auth_config,enabled,updated_at)
+      values ($1,'New','https://new.example.com','none','{}',true,now()) returning id`;
+    await assert.rejects(query(create, [tenant]), /permission denied/);
     await db.exec("reset role");
+    await db.exec(
+      await Deno.readTextFile(
+        new URL(
+          "../migrations/20261204180000_external_api_service_write_permissions.sql",
+          import.meta.url,
+        ),
+      ),
+    );
+    await db.exec("set role service_role");
+    const newId = (await query(create, [tenant])).rows[0].id;
+    await query(
+      `update tenant_api_integrations set tenant_id=$1,name='Updated',
+       base_url='https://updated.example.com',auth_type='none',auth_config='{}',
+       enabled=true,updated_at=now() where id=$2`,
+      [tenant, newId],
+    );
+    await login(tenant);
+    const listed = (await query(
+      "select name,base_url from tenant_api_integrations where id=$1",
+      [newId],
+    )).rows;
+    assert.deepEqual(listed, [{
+      name: "Updated",
+      base_url: "https://updated.example.com",
+    }]);
+    await assert.rejects(
+      query("select auth_config from tenant_api_integrations where id=$1", [
+        newId,
+      ]),
+      /permission denied/,
+    );
+    await db.exec("reset role");
+    await query("delete from tenant_api_integrations where id=$1", [newId]);
     assert.deepEqual(
       (await query("select * from tenant_api_integrations order by id")).rows,
       beforeIntegrations,

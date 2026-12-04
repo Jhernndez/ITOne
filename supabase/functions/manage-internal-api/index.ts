@@ -43,6 +43,7 @@ Deno.serve(async (request) => {
   if (request.method !== "POST") {
     return json({ error: "Método no permitido" }, 405);
   }
+  let operation = "request";
   try {
     const raw = await readBody(request);
     let input: Record<string, any>;
@@ -57,8 +58,10 @@ Deno.serve(async (request) => {
     ) {
       throw new ExternalApiError("tenant_id es obligatorio");
     }
+    operation = "authorize";
     const admin = await requireTenantAdmin(request, input.tenant_id);
     if (input.action === "upsert_integration") {
+      operation = "validate_integration";
       const { integration_id: id, tenant_id: tenantId, auth_type: type } =
         input;
       const name = typeof input.name === "string" ? input.name.trim() : "";
@@ -77,6 +80,7 @@ Deno.serve(async (request) => {
       }
       let existingIntegration;
       if (id) {
+        operation = "read_integration";
         const { data: existing, error } = await admin.from(
           "tenant_api_integrations",
         )
@@ -105,6 +109,7 @@ Deno.serve(async (request) => {
         enabled: input.enabled !== false,
         updated_at: new Date().toISOString(),
       };
+      operation = id ? "update_integration" : "create_integration";
       const result = id
         ? await admin.from("tenant_api_integrations").update(payload).eq(
           "tenant_id",
@@ -117,6 +122,7 @@ Deno.serve(async (request) => {
       return json({ ok: true, integration_id: result.data.id });
     }
     if (input.action === "execute_resource") {
+      operation = "execute_resource";
       if (typeof input.resource_id !== "string" || !input.resource_id) {
         throw new ExternalApiError("resource_id es obligatorio");
       }
@@ -130,6 +136,7 @@ Deno.serve(async (request) => {
       return json({ ...result });
     }
     if (input.action === "test_connection") {
+      operation = "test_connection";
       if (typeof input.integration_id !== "string" || !input.integration_id) {
         throw new ExternalApiError("integration_id es obligatorio");
       }
@@ -163,7 +170,12 @@ Deno.serve(async (request) => {
           : {}),
       }, error.status);
     }
-    console.error("manage-internal-api: error interno");
+    const code = error !== null && typeof error === "object" &&
+        "code" in error && typeof error.code === "string" &&
+        /^[0-9A-Z]{5}$/.test(error.code)
+      ? error.code
+      : undefined;
+    console.error("manage-internal-api: error interno", { operation, code });
     return json({ error: "No fue posible gestionar la API" }, 500);
   }
 });
