@@ -83,6 +83,8 @@ class _FlowBuilderState extends State<FlowBuilder> {
       if (item.kind == FlowKind.api) ...[
         if (apiVariablePattern.hasMatch(item.config['result_variable'] ?? ''))
           item.config['result_variable']!,
+        if (apiVariablePattern.hasMatch(item.config['match_variable'] ?? ''))
+          item.config['match_variable']!,
         ...() {
           try {
             return parseOutputMap(item.config['output_map']).keys;

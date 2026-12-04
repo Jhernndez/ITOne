@@ -55,6 +55,8 @@ String apiBlockSummary(
     '$method ${resource['path'] ?? ''}',
     if (sent.isNotEmpty) 'Envía: ${sent.join(', ')}',
     if (saved.isNotEmpty) 'Guarda: ${saved.keys.join(', ')}',
+    if ((config['match_variable'] ?? '').trim().isNotEmpty)
+      'Indica: ${config['match_variable']!.trim()} (si/no)',
   ].join(' · ');
 }
 
@@ -198,6 +200,15 @@ class _ApiBlockEditorState extends State<ApiBlockEditor> {
   late final _simulation = TextEditingController(
     text: widget.config['simulation_response'] ?? '',
   );
+  late bool _match = (widget.config['match_variable'] ?? '').trim().isNotEmpty;
+  late final _matchVariable = TextEditingController(
+    text: (widget.config['match_variable'] ?? '').trim().isEmpty
+        ? 'paciente_encontrado'
+        : widget.config['match_variable']!.trim(),
+  );
+  late String _matchPath = (widget.config['match_path'] ?? '').trim().isEmpty
+      ? 'body'
+      : widget.config['match_path']!.trim();
   final _url = TextEditingController();
   final _search = TextEditingController();
   late final Map<String, String> _patient = {
@@ -265,6 +276,7 @@ class _ApiBlockEditorState extends State<ApiBlockEditor> {
       _resultVariable,
       _resultPath,
       _simulation,
+      _matchVariable,
       _url,
       _search,
       ..._names.values,
@@ -767,9 +779,17 @@ class _ApiBlockEditorState extends State<ApiBlockEditor> {
         'result_path': path,
         'output_map': _outputMap.text.trim(),
         'simulation_response': _simulation.text.trim(),
+        'match_variable': _match ? _matchVariable.text.trim() : '',
+        'match_path': _match && _matchPath != 'body' ? _matchPath : '',
         ..._patient,
         'patient_appointment_status': _status,
       };
+      final matchError = apiMatchError(values);
+      if (matchError != null) {
+        throw FormatException(
+          '${matchError[0].toUpperCase()}${matchError.substring(1)}',
+        );
+      }
       for (final entry in values.entries) {
         if (entry.value.length > 1000) {
           throw FormatException(
@@ -1652,8 +1672,7 @@ class _ApiBlockEditorState extends State<ApiBlockEditor> {
           _notice(
             _uncertain
                 ? 'Resultado incierto: $_testError No se sabe si la API '
-                      'procesó la solicitud. En el bot, la conversación se '
-                      'pausa para revisión humana y no se reintenta.'
+                      'procesó la solicitud. ${_match && _method == 'GET' ? 'En el bot, como es una consulta (GET), seguiría por Error con los datos vacíos.' : 'En el bot, la conversación se pausa para revisión humana y no se reintenta.'}'
                 : 'No se pudo probar: $_testError',
             error: true,
           ),
@@ -1665,10 +1684,13 @@ class _ApiBlockEditorState extends State<ApiBlockEditor> {
                       'En el flujo seguiría por Error.',
             error: !ok,
           ),
-          if (ok && _emptyBody(body))
+          if (ok && _match)
+            _matchPreview(result)
+          else if (ok && _emptyBody(body))
             _notice(
               'La respuesta llegó vacía. Aun así sigue por Éxito: no significa '
-              'que se haya encontrado el paciente.',
+              'que se haya encontrado el paciente. Activa «Indicar si se '
+              'encontró» en el paso 4 para distinguirlo.',
               warning: true,
             ),
           const SizedBox(height: 8),
@@ -1969,6 +1991,8 @@ class _ApiBlockEditorState extends State<ApiBlockEditor> {
             ),
           ),
         const SizedBox(height: 8),
+        _matchCard(),
+        const SizedBox(height: 8),
         ExpansionTile(
           key: const ValueKey('patient-record'),
           tilePadding: EdgeInsets.zero,
@@ -2042,6 +2066,145 @@ class _ApiBlockEditorState extends State<ApiBlockEditor> {
     );
   }
 
+  String get _matchName {
+    final name = _matchVariable.text.trim();
+    return name.isEmpty ? 'paciente_encontrado' : name;
+  }
+
+  Widget _matchPreview(Map<String, dynamic> result) {
+    final found = apiMatchOutcome(result, _matchPath);
+    return _notice(switch (found) {
+      'si' =>
+        'Se encontró exactamente un registro: $_matchName = «si». '
+            'Sigue por Éxito y guarda los datos.',
+      'no' =>
+        'La lista llegó vacía: $_matchName = «no». Sigue por Éxito y los '
+            'datos guardados quedan vacíos.',
+      _ =>
+        'La respuesta no es una lista con un único registro en '
+            '$_matchPath (varios registros o formato inesperado). En el '
+            'flujo seguiría por Error con los datos vacíos.',
+    }, warning: found == null);
+  }
+
+  Widget _matchCard() {
+    final lists = {
+      'body',
+      for (final f in _fields)
+        if (f.selectable && f.type == 'lista') f.path,
+      _matchPath,
+    };
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFE1E6EE)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SwitchListTile(
+            key: const ValueKey('api-match-toggle'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Indicar si se encontró el registro'),
+            subtitle: const Text(
+              'Guarda «si» o «no» según cuántos registros devuelve la API, '
+              'sin deducirlo solo del HTTP 200.',
+            ),
+            value: _match,
+            onChanged: !_editable ? null : (v) => setState(() => _match = v),
+          ),
+          if (_match) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('api-match-variable'),
+                    controller: _matchVariable,
+                    enabled: _editable,
+                    decoration: const InputDecoration(
+                      labelText: 'Variable del resultado',
+                      hintText: 'paciente_encontrado',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    key: ValueKey('api-match-path-$_matchPath'),
+                    initialValue: _matchPath,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Lista de registros',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    items: [
+                      for (final path in lists)
+                        DropdownMenuItem(
+                          value: path,
+                          child: Text(
+                            path == 'body' ? 'Respuesta completa (body)' : path,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: !_editable
+                        ? null
+                        : (v) => setState(() => _matchPath = v ?? 'body'),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            for (final (icon, color, text) in [
+              (
+                Icons.check_circle_outline,
+                const Color(0xFF218C4E),
+                'Exactamente un registro → $_matchName = «si», sigue por '
+                    'Éxito y guarda los datos.',
+              ),
+              (
+                Icons.person_off_outlined,
+                const Color(0xFF8A6D1F),
+                'Lista vacía [] → $_matchName = «no», sigue por Éxito y '
+                    'limpia los datos guardados.',
+              ),
+              (
+                Icons.error_outline,
+                const Color(0xFFC62828),
+                'Error HTTP, sin respuesta a tiempo, varios registros o formato '
+                    'inesperado → datos vacíos y sigue por Error.',
+              ),
+            ])
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(icon, size: 18, color: color),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(text)),
+                  ],
+                ),
+              ),
+            Text(
+              'Después de Éxito, agrega un bloque Condición con variable '
+              '$_matchName y «Es igual a» si (sin tilde) para separar '
+              'paciente encontrado de no encontrado.',
+              style: const TextStyle(color: _muted, fontSize: 13),
+            ),
+            if (_result?['ok'] == true) _matchPreview(_result!),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _continuation() => _section(
     5,
     'CONTINUACIÓN DEL FLUJO',
@@ -2075,34 +2238,46 @@ class _ApiBlockEditorState extends State<ApiBlockEditor> {
                       '${output.port} → ${output.target ?? 'Sin conectar'}',
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
-                    Text(
-                      output.port == 'Éxito'
-                          ? 'La API respondió correctamente (HTTP 2xx). '
-                                'También sigue por aquí si respondió bien pero '
-                                'sin datos.'
-                          : 'La API respondió con error (HTTP 4xx/5xx). Las '
-                                'variables guardadas quedan vacías.',
-                      style: const TextStyle(color: _muted),
-                    ),
+                    Text(switch ((output.port == 'Éxito', _match)) {
+                      (true, true) =>
+                        'Se encontró un registro ($_matchName = «si») o la '
+                            'lista llegó vacía ($_matchName = «no»).',
+                      (true, false) =>
+                        'La API respondió correctamente (HTTP 2xx). '
+                            'También sigue por aquí si respondió bien pero '
+                            'sin datos.',
+                      (false, true) =>
+                        'Error HTTP, sin respuesta a tiempo, varios '
+                            'registros o formato inesperado. Los datos '
+                            'guardados y $_matchName quedan vacíos.',
+                      (false, false) =>
+                        'La API respondió con error (HTTP 4xx/5xx). Las '
+                            'variables guardadas quedan vacías.',
+                    }, style: const TextStyle(color: _muted)),
                   ],
                 ),
               ),
             ],
           ),
         ),
-      const Text(
-        'Conecta las salidas desde el panel del bloque o arrastrando en el '
-        'lienzo. Si la API no responde a tiempo o el resultado es incierto, la '
-        'conversación se pausa para revisión humana; nunca se reintenta.',
-        style: TextStyle(color: _muted, fontSize: 13),
+      Text(
+        _match && _method == 'GET'
+            ? 'Conecta las salidas desde el panel del bloque o arrastrando en '
+                  'el lienzo. Si la consulta no responde a tiempo sigue por '
+                  'Error; nunca se reintenta.'
+            : 'Conecta las salidas desde el panel del bloque o arrastrando en '
+                  'el lienzo. Si la API no responde a tiempo o el resultado es '
+                  'incierto, la conversación se pausa para revisión humana; '
+                  'nunca se reintenta.',
+        style: const TextStyle(color: _muted, fontSize: 13),
       ),
-      _notice(
-        'Ajuste pendiente del motor: aún no existe una salida «Sin datos» ni '
-        'una condición «tiene valor». Hoy, una respuesta vacía (paciente no '
-        'encontrado) continúa por Éxito con las variables vacías. Para '
-        'separarlo hay que añadir esa salida o condición en el motor.',
-        warning: true,
-      ),
+      if (!_match)
+        _notice(
+          'Una respuesta vacía (paciente no encontrado) también sigue por '
+          'Éxito. Para distinguirlo, activa «Indicar si se encontró el '
+          'registro» en el paso 4 y usa una Condición después de Éxito.',
+          warning: true,
+        ),
     ],
   );
 

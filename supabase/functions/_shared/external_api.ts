@@ -4,6 +4,8 @@ import { HTTPParser } from "npm:http-parser-js@0.5.10";
 import { isIP } from "node:net";
 
 export class ExternalApiError extends Error {
+  /** Set for upstream failures of GET resources: no side effect was requested. */
+  public readOnly = false;
   constructor(
     message: string,
     public status = 400,
@@ -632,11 +634,19 @@ export async function executeExternalResource(
       404,
     );
   }
-  return await executeExternalRequest(
-    integration,
-    resource,
-    input.query,
-    input.body,
-    input.idempotencyKey,
-  );
+  try {
+    return await executeExternalRequest(
+      integration,
+      resource,
+      input.query,
+      input.body,
+      input.idempotencyKey,
+    );
+  } catch (error) {
+    if (
+      error instanceof ExternalApiError && error.status >= 502 &&
+      resource.http_method === "GET"
+    ) error.readOnly = true;
+    throw error;
+  }
 }

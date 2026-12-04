@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { executeFlow, type RuntimeEffects, type RuntimeGraph, type RuntimeState } from "../_shared/automation_runtime.ts";
-import { executeExternalResource } from "../_shared/external_api.ts";
+import { executeFlow, type RuntimeEffects, type RuntimeGraph, type RuntimeState, type RuntimeValue } from "../_shared/automation_runtime.ts";
+import { ExternalApiError, executeExternalResource } from "../_shared/external_api.ts";
 import { graphVersion, messageRecipient } from "../_shared/whatsapp.ts";
 
 interface Job {
@@ -143,12 +143,20 @@ async function processJob(client: SupabaseClient, job: Job) {
         }).eq("id", job.conversation_id).eq("tenant_id", job.tenant_id));
         await confirm(providerId);
       },
-      api: async (resourceId, query, body, step) => {
+      api: async (resourceId, query, body, step): Promise<RuntimeValue> => {
         await reserve(step, "api");
-        const result = await executeExternalResource(client, {
-          tenantId: job.tenant_id, resourceId, query, body,
-          automation: true, idempotencyKey: `${job.id}:${step}`,
-        });
+        let result;
+        try {
+          result = await executeExternalResource(client, {
+            tenantId: job.tenant_id, resourceId, query, body,
+            automation: true, idempotencyKey: `${job.id}:${step}`,
+          });
+        } catch (error) {
+          if (!(error instanceof ExternalApiError) || !error.readOnly) throw error;
+          await confirm();
+          console.warn("Bot API read failed", { job: job.id, step, status: error.status });
+          return { ok: false, status_code: error.status, body: null, error: error.message, transport_error: true };
+        }
         await confirm();
         return { ...result };
       },

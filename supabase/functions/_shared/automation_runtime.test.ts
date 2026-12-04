@@ -158,6 +158,56 @@ Deno.test("API output_map saves selected fields, tolerates absent values and is 
   }
   assert.equal(calls, 1);
 });
+Deno.test("API derived match: one patient is si, [] is no and clears data, anything else follows Error", async () => {
+  const g = graph(), e = effects();
+  g.nodes[1] = { id: "q", kind: "api", config: {
+    resource_id: "10000000-0000-0000-0000-000000000002", match_variable: "paciente_encontrado",
+    output_map: JSON.stringify({ paciente_nombres: "body.0.nombres" }),
+  } };
+  g.nodes[2] = { id: "t", kind: "condition", config: { variable: "paciente_encontrado", equals: "si" } };
+  g.nodes.push({ id: "x", kind: "handoff", config: {} });
+  g.edges = [{ from: "s", port: "Siguiente", to: "q" }, { from: "q", port: "Éxito", to: "t" },
+    { from: "q", port: "Error", to: "x" }, { from: "t", port: "Sí", to: "e" }, { from: "t", port: "No", to: "e" }];
+  const run = async (response: () => Promise<unknown>) => {
+    const s = state();
+    s.variables.paciente_nombres = "Anterior";
+    const visited: string[] = [];
+    e.adapter.api = () => response() as ReturnType<RuntimeEffects["api"]>;
+    e.adapter.save = (current) => { visited.push(current.node_id); return Promise.resolve(); };
+    await executeFlow(g, s, null, e.adapter);
+    return { s, visited };
+  };
+  const one = await run(() => Promise.resolve({ ok: true, status_code: 200, body: [{ nombres: "Ana" }] }));
+  assert.equal(one.s.variables.paciente_encontrado, "si");
+  assert.equal(one.s.variables.paciente_nombres, "Ana");
+  assert.equal(one.s.status, "completed");
+  assert.ok(one.visited.includes("t"));
+  const none = await run(() => Promise.resolve({ ok: true, status_code: 200, body: [] }));
+  assert.equal(none.s.variables.paciente_encontrado, "no");
+  assert.equal(none.s.variables.paciente_nombres, "");
+  assert.equal(none.s.status, "completed");
+  for (const response of [
+    { ok: true, status_code: 200, body: [{ nombres: "Ana" }, { nombres: "Eva" }] },
+    { ok: true, status_code: 200, body: { nombres: "Ana" } },
+    { ok: true, status_code: 200, body: ["Ana"] },
+    { ok: false, status_code: 500, body: [{ nombres: "Ana" }] },
+    { ok: false, status_code: 504, body: null, error: "Tiempo de espera agotado", transport_error: true },
+  ]) {
+    const failed = await run(() => Promise.resolve(response));
+    assert.equal(failed.s.variables.paciente_encontrado, "");
+    assert.equal(failed.s.variables.paciente_nombres, "");
+    assert.equal(failed.s.status, "human");
+  }
+  delete g.nodes[1].config.match_variable;
+  await assert.rejects(
+    run(() => Promise.resolve({ ok: false, status_code: 504, body: null, error: "Tiempo de espera agotado", transport_error: true })),
+    /Tiempo de espera/,
+  );
+  for (const [key, value] of [["match_variable", "1x"], ["match_path", "body.__proto__"], ["match_variable", "paciente_nombres"]]) {
+    g.nodes[1].config = { ...g.nodes[1].config, match_variable: "paciente_encontrado", [key]: value };
+    await assert.rejects(run(() => Promise.reject(new Error("no debe ejecutarse"))), /resultado derivado/i);
+  }
+});
 Deno.test("review/handoff pause, unsupported nodes/missing variables/cycles fail explicitly", async () => {
   for (const kind of ["review", "handoff"]) {
     const s = state(), e = effects(), g = graph();

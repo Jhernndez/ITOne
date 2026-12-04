@@ -71,6 +71,31 @@ export function outputMap(raw: string | undefined): [string, string][] {
   return entries as [string, string][];
 }
 
+export interface ApiMatch {
+  variable: string;
+  path: string;
+}
+
+// Derived result: "si" only when the list at `path` holds exactly one record.
+export function apiMatch(config: Record<string, string>): ApiMatch | null {
+  const variable = config.match_variable?.trim();
+  if (!variable) return null;
+  const path = config.match_path?.trim() || "body";
+  if (!variablePattern.test(variable) || !pathPattern.test(path) ||
+      path.split(".").some((part) => blockedKeys.includes(part))) {
+    throw new Error("Resultado derivado de la API no válido");
+  }
+  return { variable, path };
+}
+
+export function matchOutcome(result: RuntimeValue, path: string): "si" | "no" | null {
+  const list = optionalValueAt(result, path);
+  if (!Array.isArray(list)) return null;
+  if (list.length === 0) return "no";
+  const [item] = list;
+  return list.length === 1 && item !== null && typeof item === "object" && !Array.isArray(item) ? "si" : null;
+}
+
 // Responses vary: absent fields, empty lists and nulls become empty text instead of failing.
 export function optionalValueAt(value: RuntimeValue, path: string): RuntimeValue {
   for (const part of path.split(".")) {
@@ -262,6 +287,10 @@ export async function executeFlow(
           throw new Error("Ruta de resultado no válida");
         }
         const outputs = outputMap(n.config.output_map);
+        const match = apiMatch(n.config);
+        if (match && (match.variable === variable || outputs.some(([name]) => name === match.variable))) {
+          throw new Error("El resultado derivado usa el nombre de otro dato de la API");
+        }
         const parameters = payload(n.config.query, state.variables);
         const query: Record<string, string | number | boolean | null> = {};
         for (const [key, value] of Object.entries(parameters)) {
@@ -272,15 +301,24 @@ export async function executeFlow(
         await effects.save(state);
         // The adapter routes explicit rejections to Error; ambiguous writes throw and pause.
         const result = await effects.api(n.config.resource_id, query, body, state.steps);
-        const rejected = result !== null && typeof result === "object" && !Array.isArray(result) && result.ok === false;
-        if (!rejected) {
+        const record = result !== null && typeof result === "object" && !Array.isArray(result) ? result : null;
+        // Read-only upstream failures (timeout, connection) only continue by Error when the block opts in.
+        if (record?.transport_error === true && !match) {
+          throw new Error(typeof record.error === "string" ? record.error : "La API externa no respondió");
+        }
+        const failed = record?.ok === false;
+        const found = match && !failed ? matchOutcome(result, match.path) : null;
+        const rejected = failed || (match !== null && found === null);
+        const usable = !rejected && found !== "no";
+        if (usable) {
           const captured = patientApiResult(n, result);
           if (Object.keys(captured).length) await effects.capturePatient?.(captured, "api");
         }
-        state.variables[variable] = path && !rejected ? valueAt(result, path) : result;
+        state.variables[variable] = path && usable ? valueAt(result, path) : result;
         for (const [name, outputPath] of outputs) {
-          state.variables[name] = rejected ? "" : optionalValueAt(result, outputPath);
+          state.variables[name] = usable ? optionalValueAt(result, outputPath) : "";
         }
+        if (match) state.variables[match.variable] = found ?? "";
         next(rejected ? "Error" : "Éxito");
         break;
       }

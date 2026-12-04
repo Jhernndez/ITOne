@@ -202,6 +202,8 @@ class FlowGraph {
         } on FormatException catch (error) {
           errors.add('${n.title}: ${error.message}');
         }
+        final matchError = apiMatchError(n.config);
+        if (matchError != null) errors.add('${n.title}: $matchError');
       }
       if ((n.config['patient_appointment_status'] ?? '').isNotEmpty &&
           ![
@@ -603,32 +605,42 @@ class FlowRun {
           }
           variables['motivo_denegacion'] = reason.trim();
         }
+        port = value;
         if (n.kind == FlowKind.api) {
           final fixture = n.config['simulation_response']?.trim();
+          final match = (n.config['match_variable'] ?? '').trim();
           final raw = fixture == null || fixture.isEmpty
-              ? '{"body":{}}'
+              ? (match.isEmpty ? '{"body":{}}' : '{"body":[{}]}')
               : fixture;
           final result = value == 'Éxito' ? jsonDecode(raw) : {'ok': false};
+          final found = match.isNotEmpty && value == 'Éxito'
+              ? apiMatchOutcome(result, (n.config['match_path'] ?? '').trim())
+              : null;
+          // Same as the engine: several records or unexpected format → Error.
+          if (match.isNotEmpty && found == null) port = 'Error';
+          final usable = port == 'Éxito' && found != 'no';
           final path = n.config['result_path'] ?? '';
           final variable = n.config['result_variable'];
           variables[variable?.isNotEmpty == true ? variable! : 'api_result'] =
-              value == 'Éxito' && path.isNotEmpty && fixture?.isNotEmpty == true
+              usable && path.isNotEmpty && fixture?.isNotEmpty == true
               ? _valueAt(result, path)
               : result;
           for (final output in parseOutputMap(n.config['output_map']).entries) {
-            variables[output.key] = value == 'Éxito'
+            variables[output.key] = usable
                 ? optionalValueAt(result, output.value)
                 : '';
           }
+          if (match.isNotEmpty) variables[match] = found ?? '';
         }
-        port = value;
       default:
         throw StateError('Este bloque no espera una respuesta.');
     }
     messages.add((
       incoming: true,
       text: n.kind == FlowKind.api || n.kind == FlowKind.review
-          ? 'Resultado simulado: $value${reason.isEmpty ? '' : ' · $reason'}'
+          ? 'Resultado simulado: $port${port == value ? '' : ' (respuesta '
+                          'con formato inesperado o varios registros)'}'
+                '${reason.isEmpty ? '' : ' · $reason'}'
           : value,
     ));
     _next(port);

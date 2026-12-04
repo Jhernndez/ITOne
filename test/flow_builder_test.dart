@@ -399,11 +399,19 @@ void main() {
       await tester.ensureVisible(map);
       await tester.tap(map);
       await tester.pumpAndSettle();
+      final toggle = find.byKey(const ValueKey('api-match-toggle'));
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('paciente_encontrado = «si»'), findsWidgets);
       await tester.tap(find.byKey(const ValueKey('api-save')));
       await tester.pumpAndSettle();
       expect(find.byType(Dialog), findsNothing);
       expect(
-        find.text('GET /pacientes · Envía: cedula · Guarda: nombres'),
+        find.text(
+          'GET /pacientes · Envía: cedula · Guarda: nombres · '
+          'Indica: paciente_encontrado (si/no)',
+        ),
         findsWidgets,
       );
       await tap(tester, 'Guardar borrador');
@@ -412,6 +420,8 @@ void main() {
       expect(config['resource_id'], '10000000-0000-0000-0000-000000000001');
       expect(config['query'], '{"cedula":"{{contact_phone}}"}');
       expect(config['output_map'], '{"nombres":"body.0.nombres"}');
+      expect(config['match_variable'], 'paciente_encontrado');
+      expect(config['match_path'], '');
       expect(tester.takeException(), isNull);
     },
   );

@@ -31,6 +31,21 @@ Deno.test("API output_map is validated on publish and OpenAPI documents stay ins
       db.query("select validate_automation_graph($1,true)", [graph('{"a":"body.a"}', "text")]),
       /no validos/,
     );
+    await db.exec(await Deno.readTextFile(new URL("../migrations/20261211120000_api_match_result.sql", import.meta.url)));
+    const matched = (config: Record<string, string>, kind = "api") =>
+      JSON.stringify({ nodes: [{ kind, config: { output_map: '{"paciente_nombres":"body.0.nombres"}', ...config } }] });
+    await db.query("select validate_automation_graph($1,true)", [matched({ match_variable: "paciente_encontrado" })]);
+    await db.query("select validate_automation_graph($1,true)", [matched({ match_variable: "", match_path: "bad path" })]);
+    for (const bad of [
+      { match_variable: "1x" }, { match_variable: "ok", match_path: "body.__proto__" },
+      { match_variable: "paciente_nombres" }, { match_variable: "api_result" },
+    ] as Record<string, string>[]) {
+      await assert.rejects(db.query("select validate_automation_graph($1,true)", [matched(bad)]), /derivado/);
+    }
+    await assert.rejects(
+      db.query("select validate_automation_graph($1,true)", [matched({ match_variable: "ok" }, "text")]),
+      /no validos|derivado/,
+    );
     const save = (id: string, owner: string) => db.query(
       "insert into tenant_api_documents(integration_id,tenant_id,source,document) values($1,$2,'openapi.json','{\"openapi\":\"3.0.0\"}')",
       [id, owner],

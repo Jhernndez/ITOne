@@ -62,6 +62,41 @@ Object? optionalValueAt(Object? value, String path) {
   return value ?? '';
 }
 
+/// Derived result of an API block, as in the engine: 'si' when the list at
+/// [path] holds exactly one record, 'no' when it is empty, null otherwise
+/// (several records or unexpected format, which continue by Error).
+String? apiMatchOutcome(Object? result, String path) {
+  final list = optionalValueAt(result, path.isEmpty ? 'body' : path);
+  if (list is! List) return null;
+  if (list.isEmpty) return 'no';
+  return list.length == 1 && list.single is Map ? 'si' : null;
+}
+
+/// Validates match_variable/match_path; returns null when valid or disabled.
+String? apiMatchError(Map<String, String> config) {
+  final variable = (config['match_variable'] ?? '').trim();
+  if (variable.isEmpty) return null;
+  final path = (config['match_path'] ?? '').trim();
+  if (!apiVariablePattern.hasMatch(variable)) {
+    return 'el nombre del resultado «encontrado» no es válido.';
+  }
+  if (path.isNotEmpty && !isSafeApiPath(path)) {
+    return 'la lista del resultado «encontrado» no es válida.';
+  }
+  final result = (config['result_variable'] ?? '').trim();
+  Map<String, String> outputs;
+  try {
+    outputs = parseOutputMap(config['output_map']);
+  } on FormatException {
+    outputs = {};
+  }
+  if (variable == (result.isEmpty ? 'api_result' : result) ||
+      outputs.containsKey(variable)) {
+    return '«$variable» ya se usa para otro dato de la API.';
+  }
+  return null;
+}
+
 Set<String> templateVariables(Object? value) => switch (value) {
   String text => {for (final m in apiPlaceholder.allMatches(text)) m[1]!},
   Map map => {for (final child in map.values) ...templateVariables(child)},

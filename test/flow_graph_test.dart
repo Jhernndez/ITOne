@@ -130,6 +130,59 @@ void main() {
     graph.node('api').config['output_map'] = '{"x":"body.__proto__"}';
     expect(graph.validate().join(), contains('no válido'));
   });
+  test('API derived match routes one/none/many records like the engine', () {
+    FlowGraph graphFor(String fixture) => FlowGraph(
+      [
+        FlowNode('start', FlowKind.start),
+        FlowNode(
+          'api',
+          FlowKind.api,
+          config: {
+            'output_map': '{"paciente_nombres":"body.0.nombres"}',
+            'match_variable': 'paciente_encontrado',
+            'simulation_response': fixture,
+          },
+        ),
+        FlowNode(
+          'cond',
+          FlowKind.condition,
+          config: {'variable': 'paciente_encontrado', 'equals': 'si'},
+        ),
+        FlowNode(
+          'found',
+          FlowKind.text,
+          config: {'text': 'Hola {{paciente_nombres}}'},
+        ),
+        FlowNode('missing', FlowKind.text, config: {'text': 'No registrado'}),
+        FlowNode('error', FlowKind.text, config: {'text': 'Falla'}),
+        FlowNode('end', FlowKind.end),
+      ],
+      [
+        const FlowEdge('start', 'Siguiente', 'api'),
+        const FlowEdge('api', 'Éxito', 'cond'),
+        const FlowEdge('api', 'Error', 'error'),
+        const FlowEdge('cond', 'Sí', 'found'),
+        const FlowEdge('cond', 'No', 'missing'),
+        const FlowEdge('found', 'Siguiente', 'end'),
+        const FlowEdge('missing', 'Siguiente', 'end'),
+        const FlowEdge('error', 'Siguiente', 'end'),
+      ],
+    );
+    String last(String fixture) {
+      final graph = graphFor(fixture);
+      expect(graph.validate(), isEmpty);
+      final run = FlowRun(graph)..answer('Éxito');
+      return run.messages.last.text;
+    }
+
+    expect(last('{"body":[{"nombres":"Ana"}]}'), 'Hola Ana');
+    expect(last('{"body":[]}'), 'No registrado');
+    expect(last('{"body":[{"nombres":"Ana"},{"nombres":"Eva"}]}'), 'Falla');
+    expect(last('{"body":{"nombres":"Ana"}}'), 'Falla');
+    final graph = graphFor('{"body":[]}');
+    graph.node('api').config['match_variable'] = 'paciente_nombres';
+    expect(graph.validate().join(), contains('ya se usa'));
+  });
   test('particular denial requires reason, interpolates it, and transfers', () {
     final run = FlowRun(FlowGraph.patientTemplate());
     run.answer('Particular');

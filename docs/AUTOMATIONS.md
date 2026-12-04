@@ -75,9 +75,23 @@ El recordatorio por inactividad específico de la demo también se retiró.
    campo falta, es nulo o la lista está vacía, la variable queda vacía; si la API
    falla, todas quedan vacías. La ficha del paciente se completa con campos
    elegidos de la misma lista.
-5. **Continuación**: explica las salidas Éxito y Error. Limitación conocida: una
-   respuesta exitosa sin datos sigue por Éxito; el motor aún no tiene una salida
-   «Sin datos» ni una condición «tiene valor».
+5. **Continuación**: explica las salidas Éxito y Error.
+
+**Indicar si se encontró el registro** (paso 4, opcional) guarda un resultado
+derivado, por ejemplo `paciente_encontrado`, a partir de la lista de registros
+(`body` por defecto; no se deduce solo del HTTP 200):
+
+- Respuesta 2xx con exactamente un registro (objeto) → `"si"`, sigue por Éxito
+  y guarda los datos de `output_map`.
+- Respuesta 2xx con `[]` → `"no"`, sigue por Éxito y deja vacíos los datos de
+  `output_map` (aunque tuvieran valores de una consulta anterior).
+- Error HTTP, timeout o fallo de conexión de un recurso GET, varios registros o
+  formato inesperado → todo vacío y sigue por Error. Sin esta opción, un timeout
+  sigue pausando la conversación; las escrituras inciertas siempre se pausan.
+
+Después de Éxito, un bloque Condición con variable `paciente_encontrado` y
+«Es igual a» `si` (sin tilde) separa paciente encontrado de no encontrado.
+Requiere `20261211120000_api_match_result.sql` y el worker actualizado.
 
 **Avanzado** muestra el JSON sincronizado (`query`, `body`, `output_map`,
 `result_path`, respuesta ficticia). Si contiene estructuras anidadas, esa parte
