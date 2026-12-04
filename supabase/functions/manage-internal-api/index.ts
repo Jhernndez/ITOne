@@ -8,6 +8,7 @@ import {
   executeExternalRequest,
   executeExternalResource,
   ExternalApiError,
+  fetchOpenApiDocument,
   mergeCredentials,
   safeBaseUrl,
 } from "../_shared/external_api.ts";
@@ -134,6 +135,10 @@ Deno.serve(async (request) => {
         automation: false,
       });
       return json({ ...result });
+    }
+    if (input.action === "fetch_openapi") {
+      operation = "fetch_openapi";
+      return json({ ok: true, text: await fetchOpenApiDocument(input.url) });
     }
     if (input.action === "test_connection") {
       operation = "test_connection";

@@ -41,4 +41,27 @@ class FlowBackupFiles {
     }
     return decoded;
   }
+
+  /// Reads an OpenAPI/Swagger JSON or YAML file chosen by the user.
+  Future<({String name, String text})?> openApiDocument() async {
+    final file = await FilePicker.pickFile(
+      type: FileType.custom,
+      allowedExtensions: ['json', 'yaml', 'yml'],
+      webOptions: backupWebOptions(),
+    );
+    if (file == null) return null;
+    const limit = 2000000;
+    final length = file.lengthSync();
+    if (length != null && length > limit) {
+      throw const FormatException('La documentación supera 2 MB.');
+    }
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in file.readAsByteStream()) {
+      if (bytes.length + chunk.length > limit) {
+        throw const FormatException('La documentación supera 2 MB.');
+      }
+      bytes.add(chunk);
+    }
+    return (name: file.name, text: utf8.decode(bytes.takeBytes()));
+  }
 }

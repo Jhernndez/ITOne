@@ -45,6 +45,45 @@ function valueAt(value: RuntimeValue, path: string): RuntimeValue {
   return value;
 }
 
+const variablePattern = /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/;
+const pathPattern = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)*$/;
+const blockedKeys = ["__proto__", "prototype", "constructor"];
+
+export function outputMap(raw: string | undefined): [string, string][] {
+  if (!raw?.trim()) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Los datos que se guardan de la API no son válidos");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Los datos que se guardan de la API no son válidos");
+  }
+  const entries = Object.entries(parsed);
+  if (entries.length > 20) throw new Error("Guarda como máximo 20 datos por bloque API");
+  for (const [variable, path] of entries) {
+    if (!variablePattern.test(variable) || typeof path !== "string" || !pathPattern.test(path) ||
+        path.split(".").some((part) => blockedKeys.includes(part))) {
+      throw new Error("Los datos que se guardan de la API no son válidos");
+    }
+  }
+  return entries as [string, string][];
+}
+
+// Responses vary: absent fields, empty lists and nulls become empty text instead of failing.
+export function optionalValueAt(value: RuntimeValue, path: string): RuntimeValue {
+  for (const part of path.split(".")) {
+    if (value === null || typeof value !== "object" || blockedKeys.includes(part) ||
+        !Object.hasOwn(value, part)) return "";
+    if (Array.isArray(value)) {
+      if (!/^(0|[1-9][0-9]*)$/.test(part)) return "";
+      value = value[Number(part)];
+    } else value = value[part];
+  }
+  return value ?? "";
+}
+
 export function render(text: string, variables: Record<string, RuntimeValue>): string {
   return text.replace(/\{\{([a-zA-Z][a-zA-Z0-9_.]*)\}\}/g, (_, key: string) => {
     const value = valueAt(variables, key);
@@ -222,6 +261,7 @@ export async function executeFlow(
         if (path && !/^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)*$/.test(path)) {
           throw new Error("Ruta de resultado no válida");
         }
+        const outputs = outputMap(n.config.output_map);
         const parameters = payload(n.config.query, state.variables);
         const query: Record<string, string | number | boolean | null> = {};
         for (const [key, value] of Object.entries(parameters)) {
@@ -238,6 +278,9 @@ export async function executeFlow(
           if (Object.keys(captured).length) await effects.capturePatient?.(captured, "api");
         }
         state.variables[variable] = path && !rejected ? valueAt(result, path) : result;
+        for (const [name, outputPath] of outputs) {
+          state.variables[name] = rejected ? "" : optionalValueAt(result, outputPath);
+        }
         next(rejected ? "Error" : "Éxito");
         break;
       }

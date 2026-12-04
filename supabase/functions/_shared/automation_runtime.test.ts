@@ -127,6 +127,37 @@ Deno.test("API response extraction supports business conditions and rejects inva
   await assert.rejects(executeFlow(g, state(), null, e.adapter), /Ruta de resultado/);
   assert.equal(calls, 1);
 });
+Deno.test("API output_map saves selected fields, tolerates absent values and is validated before execution", async () => {
+  const s = state(), e = effects(), g = graph();
+  g.nodes[1] = { id: "q", kind: "api", config: {
+    resource_id: "10000000-0000-0000-0000-000000000002", result_variable: "paciente",
+    output_map: JSON.stringify({
+      paciente_nombres: "body.0.nombres", paciente_eps: "body.0.eps", paciente_tel: "body.0.telefono",
+      segundo: "body.1.nombres",
+    }),
+  } };
+  g.nodes[2].config.text = "{{paciente_nombres}}|{{paciente_eps}}|{{paciente_tel}}|{{segundo}}";
+  g.edges[1].port = "Éxito";
+  g.edges.push({ from: "q", port: "Error", to: "e" });
+  let calls = 0;
+  e.adapter.api = () => {
+    calls++;
+    return Promise.resolve({ ok: true, status_code: 200, body: [{ nombres: "Ana", eps: null }] });
+  };
+  await executeFlow(g, s, null, e.adapter);
+  assert.deepEqual(e.sent, ["Ana|||"]);
+  assert.equal(s.status, "completed");
+  const rejected = state();
+  rejected.variables.paciente_nombres = "Anterior";
+  e.adapter.api = () => Promise.resolve({ ok: false, status_code: 404, body: {} });
+  await executeFlow(g, rejected, null, e.adapter);
+  assert.equal(rejected.variables.paciente_nombres, "");
+  for (const bad of ['{"1x":"body.a"}', '{"a":"body.__proto__"}', '{"a":"body a"}', "[]", "{"]) {
+    g.nodes[1].config.output_map = bad;
+    await assert.rejects(executeFlow(g, state(), null, e.adapter), /datos que se guardan/);
+  }
+  assert.equal(calls, 1);
+});
 Deno.test("review/handoff pause, unsupported nodes/missing variables/cycles fail explicitly", async () => {
   for (const kind of ["review", "handoff"]) {
     const s = state(), e = effects(), g = graph();

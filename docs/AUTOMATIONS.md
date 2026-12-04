@@ -48,11 +48,49 @@ bloques que referencian recursos eliminados requieren reconfiguración con la
 API externa, y pueden detener el bot hasta publicar y activar una nueva versión.
 El recordatorio por inactividad específico de la demo también se retiró.
 
-El bloque API ofrece **Configurar datos visualmente** para asociar parámetros
-con texto fijo o variables; el modo JSON permite estructuras avanzadas. Las
-opciones dinámicas dependen del contrato de cada API y no se descubren
-automáticamente. Una integración real requiere autenticación, verificación de
-identidad, autorización, protección de datos y validación de disponibilidad.
+### Configurar un bloque Ejecutar API
+
+**Configurar API** abre un editor en cinco pasos, sin escribir JSON:
+
+1. **Conexión y operación**: integración y recurso (p. ej. «Consultar paciente —
+   GET /pacientes»). Opcionalmente se importa la documentación OpenAPI 3.x o
+   Swagger 2.0 (archivo JSON/YAML de hasta 2 MB o URL pública HTTPS de hasta
+   256 KB, descargada por `manage-internal-api` sin credenciales). Se listan las
+   operaciones y las autenticaciones compatibles (API key en encabezado, Bearer,
+   Basic) o no soportadas (OAuth, API key en URL…). Las operaciones con
+   parámetros en la ruta, formularios o encabezados propios obligatorios se
+   muestran bloqueadas. Seleccionar una operación no la ejecuta; **Crear
+   recurso** la registra habilitada para automatización y, si es una escritura,
+   sin autorización hasta activarla en Integraciones. La documentación se guarda
+   por integración en `tenant_api_documents`.
+2. **Datos que se envían**: filas de parámetros de consulta y cuerpo (oculto en
+   GET) con valor de variable del flujo, texto fijo o texto con variables.
+3. **Probar consulta**: pide valores de ejemplo y ejecuta el recurso real desde
+   el backend; los métodos distintos de GET piden confirmación. Muestra el
+   código HTTP, si seguiría por Éxito o Error, y avisa cuando la respuesta exitosa
+   llega vacía.
+4. **Datos que se guardan**: explorador de la respuesta (campos recibidos en la
+   prueba y/o documentados) con tipo, ejemplo y ruta. **Guardar en variable**
+   añade entradas a `output_map` (`variable → body.0.campo`, máx. 20). Si el
+   campo falta, es nulo o la lista está vacía, la variable queda vacía; si la API
+   falla, todas quedan vacías. La ficha del paciente se completa con campos
+   elegidos de la misma lista.
+5. **Continuación**: explica las salidas Éxito y Error. Limitación conocida: una
+   respuesta exitosa sin datos sigue por Éxito; el motor aún no tiene una salida
+   «Sin datos» ni una condición «tiene valor».
+
+**Avanzado** muestra el JSON sincronizado (`query`, `body`, `output_map`,
+`result_path`, respuesta ficticia). Si contiene estructuras anidadas, esa parte
+solo se edita ahí. Los flujos existentes siguen funcionando sin cambios.
+
+Requiere aplicar `20261210120000_api_output_map_and_documents.sql` y desplegar
+`whatsapp-bot-worker` (aplica `output_map`) y `manage-internal-api`
+(`fetch_openapi`). Con un worker anterior, las variables de `output_map` no
+existen y la conversación se pausa al usarlas.
+
+Las opciones dinámicas dependen del contrato de cada API. Una integración real
+requiere autenticación, verificación de identidad, autorización, protección de
+datos y validación de disponibilidad.
 
 ## Control humano y límites
 
@@ -123,5 +161,5 @@ La conexión efectiva sigue dependiendo de la autorización y elegibilidad del n
 
 ```powershell
 deno test --no-lock --allow-read --allow-env supabase\functions\_shared\automation_runtime.test.ts supabase\tests\whatsapp_bot_test.ts supabase\tests\automation_flows_test.ts supabase\tests\automation_flow_lifecycle_test.ts supabase\tests\demo_appointments_test.ts
-flutter test --no-pub test\bot_controls_test.dart test\flow_builder_test.dart test\flow_graph_test.dart test\api_mapping_dialog_test.dart
+flutter test --no-pub test\bot_controls_test.dart test\flow_builder_test.dart test\flow_graph_test.dart test\api_block_config_test.dart
 ```

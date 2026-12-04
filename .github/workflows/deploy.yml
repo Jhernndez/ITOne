@@ -36,6 +36,7 @@ jobs:
           supabase/tests/whatsapp_number_access_test.ts
           supabase/tests/whatsapp_patient_profiles_test.ts
           supabase/tests/platform_meta_configuration_test.ts
+          supabase/tests/api_output_map_documents_test.ts
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2

@@ -4,6 +4,7 @@ import {
   executeExternalRequest,
   executeExternalResource,
   ExternalApiError,
+  fetchOpenApiDocument,
   isPublicIpv4,
   mergeCredentials,
   resourceUrl,
@@ -615,4 +616,29 @@ Deno.test("automation requires resource enablement and explicit write opt-in, sc
   await rejects(() =>
     executeExternalResource(db, { ...input, tenantId: "tenant-b" })
   );
+});
+
+Deno.test("OpenAPI documentation downloads publicly, without credentials and without redirects", async () => {
+  for (const url of ["", "http://example.com/doc.json", "https://127.0.0.1/doc", "https://user:p@example.com/doc", "https://localhost/doc", "https://example.com:8443/doc"]) {
+    await rejects(() => fetchOpenApiDocument(url, () => Promise.resolve({ status: 200, text: "{}" })));
+  }
+  let seen: { url: string; method: string; headers: Record<string, string> } | undefined;
+  const text = await fetchOpenApiDocument("https://docs.example.com/openapi.yaml?v=2#x", (url, method, headers) => {
+    seen = { url: url.href, method, headers };
+    return Promise.resolve({ status: 200, text: "openapi: 3.0.0" });
+  });
+  assert(text === "openapi: 3.0.0");
+  assert(seen?.url === "https://docs.example.com/openapi.yaml?v=2" && seen.method === "GET");
+  assert(!Object.keys(seen.headers).some((key) => /authorization|api-key|cookie/i.test(key)));
+  for (const response of [{ status: 404, text: "x" }, { status: 200, text: " " }]) {
+    await rejects(() => fetchOpenApiDocument("https://docs.example.com/x", () => Promise.resolve(response)));
+  }
+  try {
+    await fetchOpenApiDocument("https://docs.example.com/x", () => {
+      throw new ExternalApiError("Respuesta externa demasiado grande", 502, "responded");
+    });
+    throw new Error("expected rejection");
+  } catch (error) {
+    assert(error instanceof ExternalApiError && /256 KB/.test(error.message));
+  }
 });

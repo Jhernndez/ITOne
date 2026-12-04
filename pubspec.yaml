@@ -38,6 +38,7 @@ dependencies:
   image_picker: ^1.2.3
   file_picker: ^13.4.1
   file_picker_web: ^4.2.2
+  yaml: ^3.1.4
 
 dev_dependencies:
   flutter_test:

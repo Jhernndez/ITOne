@@ -17,6 +17,11 @@ class _BackupFiles extends FlowBackupFiles {
 
   @override
   Future<Map<String, dynamic>?> open() async => backup;
+
+  String? openApi;
+  @override
+  Future<({String name, String text})?> openApiDocument() async =>
+      openApi == null ? null : (name: 'clinica.yaml', text: openApi!);
 }
 
 class _Repository extends FlowRepository {
@@ -35,16 +40,83 @@ class _Repository extends FlowRepository {
   int writes = 0;
   int publications = 0;
   bool protected = false;
+  static const _integration = {
+    'id': 'integration-1',
+    'name': 'Clínica',
+    'base_url': 'https://api.example.test',
+    'auth_type': 'api_key',
+  };
+  final List<Map<String, dynamic>> resources = [
+    {
+      'id': '10000000-0000-0000-0000-000000000001',
+      'name': 'Pacientes',
+      'http_method': 'GET',
+      'path': '/pacientes',
+      'integration_id': 'integration-1',
+      'allow_automation_writes': false,
+      'tenant_api_integrations': _integration,
+    },
+  ];
   @override
   Future<List<Map<String, dynamic>>> apiResources(String tenantId) async {
     tenant = tenantId;
-    return [
-      {
-        'id': '10000000-0000-0000-0000-000000000001',
-        'name': 'Clientes',
-        'http_method': 'GET',
-      },
-    ];
+    return resources.toList();
+  }
+
+  @override
+  Future<void> createApiResource(
+    String tenantId,
+    String integrationId, {
+    required String name,
+    required String method,
+    required String path,
+  }) async {
+    resources.add({
+      'id': 'created-${resources.length}',
+      'name': name,
+      'http_method': method,
+      'path': path,
+      'integration_id': integrationId,
+      'allow_automation_writes': false,
+      'tenant_api_integrations': _integration,
+    });
+  }
+
+  final List<String> savedDocuments = [];
+  @override
+  Future<void> saveApiDocument(
+    String tenantId,
+    String integrationId,
+    String source,
+    Map<String, dynamic> document,
+  ) async => savedDocuments.add('$integrationId:$source');
+
+  @override
+  Future<List<Map<String, dynamic>>> apiIntegrations(String tenantId) async =>
+      throw const PostgrestException(message: 'sin permiso');
+
+  @override
+  Future<Map<String, dynamic>?> apiDocument(
+    String tenantId,
+    String integrationId,
+  ) async => null;
+
+  final List<Map<String, dynamic>> executions = [];
+  @override
+  Future<Map<String, dynamic>> executeApiResource(
+    String tenantId,
+    String resourceId, {
+    required Map<String, dynamic> query,
+    Map<String, dynamic>? body,
+  }) async {
+    executions.add({'resource': resourceId, 'query': query, 'body': body});
+    return {
+      'ok': true,
+      'status_code': 200,
+      'body': [
+        {'nombres': 'Ana', 'eps': null},
+      ],
+    };
   }
 
   @override
@@ -278,38 +350,142 @@ void main() {
   });
 
   testWidgets(
-    'API node selects a real tenant resource and persists JSON response mapping',
+    'API editor configures a GET visually, tests it and maps response fields',
     (tester) async {
       final repository = _Repository();
       await open(tester, repository);
       await tap(tester, '+ Ejecutar API');
+      await tester.tap(find.byKey(const ValueKey('open-api-editor')));
+      await tester.pumpAndSettle();
       final resource = find.widgetWithText(
         DropdownButtonFormField<String>,
-        'Recurso habilitado para automatización',
+        'Operación (recurso)',
       );
       await tester.ensureVisible(resource);
       await tester.tap(resource);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('GET · Clientes').last);
+      await tester.tap(find.text('Pacientes — GET /pacientes').last);
       await tester.pumpAndSettle();
-      final query = find.widgetWithText(
-        TextField,
-        'Parámetros de consulta (JSON)',
+      expect(find.byKey(const ValueKey('add-body')), findsNothing);
+      expect(
+        find.text(
+          'Las consultas GET no envían cuerpo; usa parámetros de consulta.',
+        ),
+        findsOneWidget,
       );
-      await tester.ensureVisible(query);
-      await tester.enterText(query, '{"telefono":"{{contact_phone}}"}');
-      final path = find.widgetWithText(
-        TextField,
-        'Campo de respuesta opcional (body.estado)',
+      await tester.ensureVisible(find.byKey(const ValueKey('add-query')));
+      await tester.tap(find.byKey(const ValueKey('add-query')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('query-0-name')),
+        'cedula',
       );
-      await tester.ensureVisible(path);
-      await tester.enterText(path, 'body.estado');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('query-0-variable-')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('contact_phone').last);
+      await tester.pumpAndSettle();
+      final sample = find.byKey(const ValueKey('sample-contact_phone'));
+      await tester.ensureVisible(sample);
+      await tester.enterText(sample, '123');
+      await tester.ensureVisible(find.byKey(const ValueKey('api-test')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('api-test')));
+      await tester.pumpAndSettle();
+      expect(repository.executions.single['query'], {'cedula': '123'});
+      expect(find.textContaining('Funcionó · HTTP 200'), findsOneWidget);
+      expect(find.textContaining('Llegó vacío (null)'), findsOneWidget);
+      final map = find.byKey(const ValueKey('map-body.0.nombres'));
+      await tester.ensureVisible(map);
+      await tester.tap(map);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('api-save')));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+      expect(
+        find.text('GET /pacientes · Envía: cedula · Guarda: nombres'),
+        findsWidgets,
+      );
       await tap(tester, 'Guardar borrador');
       final config = repository.flows.single.graph.node('node_1').config;
       expect(repository.tenant, 'company-one');
       expect(config['resource_id'], '10000000-0000-0000-0000-000000000001');
-      expect(config['query'], '{"telefono":"{{contact_phone}}"}');
-      expect(config['result_path'], 'body.estado');
+      expect(config['query'], '{"cedula":"{{contact_phone}}"}');
+      expect(config['output_map'], '{"nombres":"body.0.nombres"}');
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'OpenAPI import lists operations, creates the resource and prefills rows',
+    (tester) async {
+      final repository = _Repository();
+      final files = _BackupFiles()
+        ..openApi = '''
+openapi: 3.0.3
+info: {title: Agenda, version: "1"}
+servers: [{url: "https://api.example.test/v1"}]
+components:
+  securitySchemes:
+    oauth: {type: oauth2, flows: {}}
+paths:
+  /citas:
+    get:
+      summary: Consultar citas
+      parameters:
+        - {name: fecha, in: query, required: true, schema: {type: string}}
+        - {name: sede, in: query, schema: {type: string}}
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  estado: {type: string}
+  /citas/{id}:
+    delete:
+      responses: {"204": {description: ok}}
+''';
+      await open(tester, repository, backupFiles: files);
+      await tap(tester, '+ Ejecutar API');
+      await tester.tap(find.byKey(const ValueKey('open-api-editor')));
+      await tester.pumpAndSettle();
+      final importFile = find.byKey(const ValueKey('openapi-file'));
+      await tester.ensureVisible(importFile);
+      await tester.tap(importFile);
+      await tester.pumpAndSettle();
+      expect(repository.savedDocuments, ['integration-1:clinica.yaml']);
+      expect(repository.executions, isEmpty);
+      expect(find.textContaining('OAuth 2.0: ITOne aún no'), findsOneWidget);
+      expect(
+        find.textContaining('Usa parámetros dentro de la ruta'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('operation-GET-/citas')));
+      await tester.pumpAndSettle();
+      expect(repository.executions, isEmpty);
+      final create = find.byKey(const ValueKey('create-resource'));
+      await tester.ensureVisible(create);
+      await tester.tap(create);
+      await tester.pumpAndSettle();
+      expect(repository.resources.last['path'], '/v1/citas');
+      expect(find.textContaining('usa el recurso «Consultar citas»'), findsOne);
+      expect(find.text('sede (consulta)'), findsOneWidget);
+      expect(find.byKey(const ValueKey('field-body.estado')), findsOneWidget);
+      expect(find.text('Solo documentado'), findsWidgets);
+      await tester.tap(find.byKey(const ValueKey('api-save')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('«fecha» es obligatorio'), findsOneWidget);
+      final fecha = find.byKey(const ValueKey('query-0-value'));
+      await tester.ensureVisible(fecha);
+      await tester.enterText(fecha, '2026-01-01');
+      await tester.tap(find.byKey(const ValueKey('api-save')));
+      await tester.pumpAndSettle();
+      await tap(tester, 'Guardar borrador');
+      final config = repository.flows.single.graph.node('node_1').config;
+      expect(config['resource_id'], 'created-1');
+      expect(config['title'], 'Consultar citas');
+      expect(config['query'], '{"fecha":"2026-01-01"}');
       expect(tester.takeException(), isNull);
     },
   );

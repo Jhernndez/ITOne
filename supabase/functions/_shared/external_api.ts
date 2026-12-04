@@ -516,6 +516,70 @@ export async function executeExternalRequest(
   };
 }
 
+// Documentation is public reference material: it is downloaded without any
+// integration credential, never follows redirects and is never executed.
+export async function fetchOpenApiDocument(
+  value: unknown,
+  transport: Transport = sendExternalApiRequest,
+): Promise<string> {
+  if (typeof value !== "string" || !value.trim() || value.length > 2048) {
+    throw new ExternalApiError("Escribe la URL de la documentación");
+  }
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw new ExternalApiError("URL de documentación inválida");
+  }
+  const origin = new URL(url.origin);
+  try {
+    safeBaseUrl(origin.href);
+  } catch {
+    throw new ExternalApiError(
+      "La documentación debe usar HTTPS, un dominio público y puerto 443",
+    );
+  }
+  if (url.username || url.password) {
+    throw new ExternalApiError("La URL no puede incluir usuario o contraseña");
+  }
+  url.hash = "";
+  let response;
+  try {
+    response = await transport(url, "GET", {
+      accept:
+        "application/json, application/yaml, text/yaml, text/plain;q=0.8, */*;q=0.5",
+      "user-agent": "ITOne-OpenAPI-Import",
+    });
+  } catch (error) {
+    if (
+      error instanceof ExternalApiError &&
+      error.message === "Respuesta externa demasiado grande"
+    ) {
+      throw new ExternalApiError(
+        "La documentación supera 256 KB. Descárgala e impórtala como archivo.",
+        413,
+      );
+    }
+    if (error instanceof ExternalApiError) {
+      throw new ExternalApiError(
+        `No se pudo descargar la documentación: ${error.message}`,
+        502,
+      );
+    }
+    throw error;
+  }
+  if (response.status < 200 || response.status >= 300) {
+    throw new ExternalApiError(
+      `La documentación respondió HTTP ${response.status}`,
+      502,
+    );
+  }
+  if (!response.text.trim()) {
+    throw new ExternalApiError("La documentación está vacía", 502);
+  }
+  return response.text;
+}
+
 export async function executeExternalResource(
   admin: Database,
   input: ExternalResourceInput,

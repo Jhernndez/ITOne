@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'api_block_config.dart';
+
 enum FlowKind {
   start('Inicio'),
   text('Enviar texto'),
@@ -186,6 +188,19 @@ class FlowGraph {
                     .split('.')
                     .any(['__proto__', 'prototype', 'constructor'].contains))) {
           errors.add('${n.title}: ruta de ficha no válida.');
+        }
+      }
+      if (n.kind == FlowKind.api) {
+        try {
+          final outputs = parseOutputMap(n.config['output_map']);
+          final result = n.config['result_variable'] ?? '';
+          if (outputs.containsKey(result.isEmpty ? 'api_result' : result)) {
+            errors.add(
+              '${n.title}: un dato guardado usa el mismo nombre que la respuesta completa.',
+            );
+          }
+        } on FormatException catch (error) {
+          errors.add('${n.title}: ${error.message}');
         }
       }
       if ((n.config['patient_appointment_status'] ?? '').isNotEmpty &&
@@ -600,6 +615,11 @@ class FlowRun {
               value == 'Éxito' && path.isNotEmpty && fixture?.isNotEmpty == true
               ? _valueAt(result, path)
               : result;
+          for (final output in parseOutputMap(n.config['output_map']).entries) {
+            variables[output.key] = value == 'Éxito'
+                ? optionalValueAt(result, output.value)
+                : '';
+          }
         }
         port = value;
       default:

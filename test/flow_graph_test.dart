@@ -92,6 +92,44 @@ void main() {
     expect(run.messages.last.text, contains('sin confirmar cita'));
     expect(run.trace.join(), isNot(contains('examen')));
   });
+  test('API simulation saves output_map fields and validates them', () {
+    final graph = FlowGraph(
+      [
+        FlowNode('start', FlowKind.start),
+        FlowNode(
+          'api',
+          FlowKind.api,
+          config: {
+            'result_variable': 'paciente',
+            'output_map':
+                '{"paciente_nombres":"body.0.nombres",'
+                '"paciente_eps":"body.0.eps"}',
+            'simulation_response': '{"body":[{"nombres":"Ana"}]}',
+          },
+        ),
+        FlowNode(
+          'text',
+          FlowKind.text,
+          config: {'text': 'Hola {{paciente_nombres}} {{paciente_eps}}'},
+        ),
+        FlowNode('end', FlowKind.end),
+      ],
+      [
+        const FlowEdge('start', 'Siguiente', 'api'),
+        const FlowEdge('api', 'Éxito', 'text'),
+        const FlowEdge('api', 'Error', 'end'),
+        const FlowEdge('text', 'Siguiente', 'end'),
+      ],
+    );
+    expect(graph.validate(), isEmpty);
+    final run = FlowRun(graph);
+    run.answer('Éxito');
+    expect(run.messages.last.text, 'Hola Ana ');
+    graph.node('api').config['output_map'] = '{"paciente":"body.0.nombres"}';
+    expect(graph.validate().join(), contains('mismo nombre'));
+    graph.node('api').config['output_map'] = '{"x":"body.__proto__"}';
+    expect(graph.validate().join(), contains('no válido'));
+  });
   test('particular denial requires reason, interpolates it, and transfers', () {
     final run = FlowRun(FlowGraph.patientTemplate());
     run.answer('Particular');

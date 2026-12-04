@@ -4,7 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'flow_graph.dart';
-import 'api_mapping_dialog.dart';
+import 'api_block_config.dart';
+import 'api_block_editor.dart';
 import 'flow_backup_files.dart';
 import 'flow_repository.dart';
 import 'flow_canvas.dart';
@@ -52,11 +53,72 @@ class _FlowBuilderState extends State<FlowBuilder> {
   final Map<String, GlobalKey> _nodeKeys = {};
   final Map<String, Size> _nodeSizes = {};
   Offset? _dragPoint;
+  List<Map<String, dynamic>> _apiResources = [];
 
   @override
   void initState() {
     super.initState();
     _load();
+    _loadApiResources();
+  }
+
+  Future<void> _loadApiResources() async {
+    try {
+      final rows = await _repository.apiResources(widget.tenantId);
+      if (mounted) setState(() => _apiResources = rows);
+    } catch (_) {
+      // The canvas summary falls back to "Recurso no disponible".
+    }
+  }
+
+  List<String> _variables() => {
+    'contact_name',
+    'contact_phone',
+    'last_message',
+    for (final item in _graph.nodes)
+      if (['question', 'options'].contains(item.kind.name) &&
+          apiVariablePattern.hasMatch(item.config['variable'] ?? ''))
+        item.config['variable']!,
+    for (final item in _graph.nodes)
+      if (item.kind == FlowKind.api) ...[
+        if (apiVariablePattern.hasMatch(item.config['result_variable'] ?? ''))
+          item.config['result_variable']!,
+        ...() {
+          try {
+            return parseOutputMap(item.config['output_map']).keys;
+          } on FormatException {
+            return const <String>[];
+          }
+        }(),
+      ],
+  }.toList()..sort();
+
+  Future<void> _openApiEditor(FlowNode node) async {
+    final result = await showDialog<Map<String, String>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => ApiBlockEditor(
+        tenantId: widget.tenantId,
+        repository: _repository,
+        files: _backupFiles,
+        config: {...node.config, 'title': node.title},
+        variables: _variables(),
+        outputs: [
+          for (final port in node.ports)
+            (
+              port: port,
+              target: _graph.edges
+                  .where((e) => e.from == node.id && e.port == port)
+                  .map((e) => _graph.node(e.to).title)
+                  .firstOrNull,
+            ),
+        ],
+        enabled: widget.canEdit && !_busy,
+      ),
+    );
+    await _loadApiResources();
+    if (result == null || !mounted) return;
+    _configure(node, result);
   }
 
   @override
@@ -1178,6 +1240,14 @@ class _FlowBuilderState extends State<FlowBuilder> {
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 12),
               ),
+            if (node.kind == FlowKind.api)
+              Text(
+                apiBlockSummary(node.config, _apiResources),
+                key: ValueKey('api-summary-${node.id}'),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12),
+              ),
             for (final port in node.ports)
               Align(
                 alignment: Alignment.centerRight,
@@ -1235,29 +1305,38 @@ class _FlowBuilderState extends State<FlowBuilder> {
                 ),
             ],
           ),
-          _NodeConfiguration(
-            key: ObjectKey(node),
-            node: node,
-            tenantId: widget.tenantId,
-            repository: _repository,
-            variables: {
-              'contact_name',
-              'contact_phone',
-              'last_message',
-              for (final item in _graph.nodes)
-                if (['question', 'options'].contains(item.kind.name) &&
-                    RegExp(r'^[a-zA-Z][a-zA-Z0-9_]{0,39}$')
-                        .hasMatch(item.config['variable'] ?? ''))
-                  item.config['variable']!,
-              for (final item in _graph.nodes)
-                if (item.kind == FlowKind.api &&
-                    RegExp(r'^[a-zA-Z][a-zA-Z0-9_]{0,39}$')
-                        .hasMatch(item.config['result_variable'] ?? ''))
-                  item.config['result_variable']!,
-            }.toList()..sort(),
-            enabled: widget.canEdit && !_busy,
-            onChanged: (values) => _configure(node, values),
-          ),
+          if (node.kind == FlowKind.api)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(apiBlockSummary(node.config, _apiResources)),
+                  const SizedBox(height: 10),
+                  FilledButton.icon(
+                    key: const ValueKey('open-api-editor'),
+                    onPressed: () => _openApiEditor(node),
+                    icon: const Icon(Icons.tune),
+                    label: Text(
+                      widget.canEdit ? 'Configurar API' : 'Ver configuración',
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Elige la operación, los datos que se envían, prueba la '
+                    'consulta y selecciona qué campos guardar.',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ],
+              ),
+            )
+          else
+            _NodeConfiguration(
+              key: ObjectKey(node),
+              node: node,
+              enabled: widget.canEdit && !_busy,
+              onChanged: (values) => _configure(node, values),
+            ),
           const SizedBox(height: 12),
           const Text(
             'Salidas del componente',
@@ -1402,16 +1481,10 @@ class _NodeConfiguration extends StatefulWidget {
   const _NodeConfiguration({
     super.key,
     required this.node,
-    required this.tenantId,
-    required this.repository,
-    required this.variables,
     required this.enabled,
     required this.onChanged,
   });
   final FlowNode node;
-  final String tenantId;
-  final FlowRepository repository;
-  final List<String> variables;
   final bool enabled;
   final ValueChanged<Map<String, String>> onChanged;
 
@@ -1445,44 +1518,11 @@ class _NodeConfigurationState extends State<_NodeConfiguration> {
       'option_value': 'Campo a guardar (ej. id)',
     },
     if (widget.node.kind == FlowKind.condition) 'equals': 'Es igual a',
-    if (widget.node.kind == FlowKind.api) ...{
-      'resource_id': 'Recurso API',
-      'query': 'Parámetros de consulta (JSON)',
-      'body': 'Cuerpo de solicitud (JSON)',
-      'result_variable': 'Variable de resultado',
-      'result_path': 'Campo de respuesta opcional (body.estado)',
-      'simulation_response': 'Respuesta ficticia para simulación (JSON)',
-      'patient_name_path': 'Nombre del paciente',
-      'patient_document_path': 'Documento',
-      'patient_eps_path': 'EPS',
-      'patient_coverage_path': 'Tipo de atención',
-      'patient_last_appointment_path': 'Fecha / horario de última cita',
-      'patient_appointment_status_path': 'Estado de cita devuelto por la API',
-      'patient_professional_path': 'Profesional',
-      'patient_appointment_status': 'Estado al completar esta API',
-    },
   };
   late final controllers = {
     for (final key in fields.keys)
       key: TextEditingController(text: widget.node.config[key] ?? ''),
   };
-  List<Map<String, dynamic>> _resources = [];
-  String? _resourceError;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.node.kind == FlowKind.api) _loadResources();
-  }
-
-  Future<void> _loadResources() async {
-    try {
-      final rows = await widget.repository.apiResources(widget.tenantId);
-      if (mounted) setState(() => _resources = rows);
-    } on PostgrestException catch (error) {
-      if (mounted) setState(() => _resourceError = error.message);
-    }
-  }
 
   void _update() => widget.onChanged({
     ...widget.node.config,
@@ -1537,49 +1577,6 @@ class _NodeConfigurationState extends State<_NodeConfiguration> {
             style: TextStyle(fontSize: 12),
           ),
         ),
-      if (widget.node.kind == FlowKind.api)
-        ExpansionTile(
-          title: const Text('Completar ficha del paciente'),
-          subtitle: const Text('Solo después de una respuesta API exitosa'),
-          children: [
-            const Text(
-              'Rutas sobre la respuesta completa, por ejemplo body.paciente o body.horario. No uses horarios disponibles como si fueran una cita confirmada. Deja vacío lo que no entrega esta API.',
-            ),
-            for (final entry in fields.entries.where(
-              (e) => e.key.startsWith('patient_') && e.key.endsWith('_path'),
-            ))
-              TextField(
-                controller: controllers[entry.key],
-                enabled: widget.enabled,
-                decoration: InputDecoration(
-                  labelText: entry.value,
-                  hintText: 'body.campo',
-                ),
-                onChanged: (_) => _update(),
-              ),
-            DropdownButtonFormField<String>(
-              initialValue: controllers['patient_appointment_status']!.text,
-              decoration: const InputDecoration(
-                labelText: 'Estado al completar esta API',
-              ),
-              items: const [
-                DropdownMenuItem(value: '', child: Text('No modificar')),
-                DropdownMenuItem(
-                  value: 'Programada',
-                  child: Text('Programada'),
-                ),
-                DropdownMenuItem(value: 'Cancelada', child: Text('Cancelada')),
-              ],
-              onChanged: !widget.enabled
-                  ? null
-                  : (value) {
-                      controllers['patient_appointment_status']!.text =
-                          value ?? '';
-                      _update();
-                    },
-            ),
-          ],
-        ),
       if (widget.node.kind == FlowKind.options)
         SwitchListTile(
           title: const Text('Opciones obtenidas de una API'),
@@ -1623,37 +1620,6 @@ class _NodeConfigurationState extends State<_NodeConfiguration> {
                   setState(() {});
                 },
         ),
-      if (widget.node.kind == FlowKind.api)
-        OutlinedButton.icon(
-          onPressed: !widget.enabled
-              ? null
-              : () async {
-                  final result =
-                      await showDialog<({String query, String body})>(
-                        context: context,
-                        builder: (_) => ApiMappingDialog(
-                          query: controllers['query']!.text,
-                          body: controllers['body']!.text,
-                          variables: widget.variables,
-                          getOnly:
-                              _resources
-                                  .where(
-                                    (r) =>
-                                        r['id'] ==
-                                        controllers['resource_id']!.text,
-                                  )
-                                  .firstOrNull?['http_method'] ==
-                              'GET',
-                        ),
-                      );
-                  if (result == null || !mounted) return;
-                  controllers['query']!.text = result.query;
-                  controllers['body']!.text = result.body;
-                  _update();
-                },
-          icon: const Icon(Icons.tune),
-          label: const Text('Configurar datos visualmente'),
-        ),
       for (final field in fields.entries)
         if (field.key.startsWith('patient_'))
           const SizedBox.shrink()
@@ -1668,40 +1634,6 @@ class _NodeConfigurationState extends State<_NodeConfiguration> {
                     ].contains(field.key) &&
                     controllers['options_mode']!.text != 'dynamic')))
           const SizedBox.shrink()
-        else if (field.key == 'resource_id')
-          Padding(
-            padding: const EdgeInsets.only(top: 12),
-            child: DropdownButtonFormField<String>(
-              key: ValueKey(
-                '${controllers[field.key]!.text}-${_resources.length}',
-              ),
-              initialValue:
-                  _resources.any((r) => r['id'] == controllers[field.key]!.text)
-                  ? controllers[field.key]!.text
-                  : null,
-              isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: 'Recurso habilitado para automatización',
-              ),
-              items: _resources
-                  .map(
-                    (r) => DropdownMenuItem(
-                      value: r['id'] as String,
-                      child: Text(
-                        '${r['http_method']} · ${r['name']}',
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  )
-                  .toList(),
-              onChanged: !widget.enabled
-                  ? null
-                  : (value) {
-                      controllers[field.key]!.text = value ?? '';
-                      _update();
-                    },
-            ),
-          )
         else
           Padding(
             padding: const EdgeInsets.only(top: 12),
@@ -1718,14 +1650,6 @@ class _NodeConfigurationState extends State<_NodeConfiguration> {
               onChanged: (_) => _update(),
             ),
           ),
-      if (_resourceError != null)
-        Text('No se pudieron cargar los recursos: $_resourceError'),
-      if (widget.node.kind == FlowKind.api)
-        const Text(
-          'Crea y habilita recursos en Configuración → Integraciones. '
-          'Usa {{variable}} en valores JSON. Lee resultados con {{api_result.body.campo}}. '
-          'La respuesta ficticia se usa solo al simular; nunca llama a la API.',
-        ),
       const Text(
         'Los cambios del bloque se aplican al borrador al escribir. '
         'Usa {{variable}} para insertar respuestas. '
