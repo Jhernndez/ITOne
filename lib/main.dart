@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'services/browser_notifications.dart';
+import 'services/password_recovery_marker.dart';
 import 'services/whatsapp_signup.dart';
 import 'features/tenant_users/tenant_users_panel.dart';
 import 'features/automations/flow_builder.dart';
@@ -38,11 +39,26 @@ Future<void> main() async {
     return;
   }
 
+  final initialUri = Uri.base;
   await Supabase.initialize(
     url: _supabaseUrl,
     publishableKey: _supabasePublishableKey,
   );
-  runApp(const IToneApp());
+  runApp(IToneApp(
+    initialRecovery: isRecoveryCallbackForSession(
+      initialUri,
+      Supabase.instance.client.auth.currentSession,
+    ),
+  ));
+}
+
+bool isRecoveryCallbackForSession(Uri uri, Session? session) {
+  final fragment = Uri.splitQueryString(uri.fragment);
+  final type = fragment['type'] ?? uri.queryParameters['type'];
+  final token = fragment['access_token'] ?? uri.queryParameters['access_token'];
+  return type == 'recovery' &&
+      token != null &&
+      token == session?.accessToken;
 }
 
 class IToneApp extends StatelessWidget {
@@ -50,10 +66,12 @@ class IToneApp extends StatelessWidget {
     super.key,
     this.configurationError = false,
     this.publicPage,
+    this.initialRecovery = false,
   });
 
   final bool configurationError;
   final Widget? publicPage;
+  final bool initialRecovery;
 
   @override
   Widget build(BuildContext context) {
@@ -69,7 +87,7 @@ class IToneApp extends StatelessWidget {
       home: publicPage ??
           (configurationError
           ? const ConfigurationErrorPage()
-          : const AuthGate()),
+          : AuthGate(initialRecovery: initialRecovery)),
     );
   }
 }
@@ -281,17 +299,70 @@ class _PrivacySection extends StatelessWidget {
   }
 }
 
-class AuthGate extends StatelessWidget {
-  const AuthGate({super.key});
+class AuthGate extends StatefulWidget {
+  const AuthGate({
+    super.key,
+    this.auth,
+    this.initialRecovery = false,
+    this.recoveryMarker,
+  });
+
+  final GoTrueClient? auth;
+  final bool initialRecovery;
+  final PasswordRecoveryMarker? recoveryMarker;
+
+  @override
+  State<AuthGate> createState() => _AuthGateState();
+}
+
+class _AuthGateState extends State<AuthGate> {
+  late final _auth = widget.auth ?? Supabase.instance.client.auth;
+  late final _marker = widget.recoveryMarker ?? PasswordRecoveryMarker();
+  late final Stream<AuthState> _events = _auth.onAuthStateChange.map((state) {
+    if (state.event == AuthChangeEvent.passwordRecovery) {
+      _recovering = true;
+      _marker.userId = state.session?.user.id;
+    } else if (state.event == AuthChangeEvent.signedOut) {
+      _recovering = false;
+      _marker.clear();
+    } else if (state.event == AuthChangeEvent.signedIn &&
+        state.session?.user.id != _marker.userId) {
+      _recovering = false;
+      _marker.clear();
+    } else if (state.session != null &&
+        state.session!.user.id == _marker.userId) {
+      _recovering = true;
+    }
+    return state;
+  });
+  bool _recovering = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final userId = _auth.currentUser?.id;
+    _recovering = userId != null &&
+        (widget.initialRecovery || userId == _marker.userId);
+    if (_recovering) _marker.userId = userId;
+  }
 
   @override
   Widget build(BuildContext context) {
-    final auth = Supabase.instance.client.auth;
     return StreamBuilder<AuthState>(
-      stream: auth.onAuthStateChange,
+      stream: _events,
       builder: (context, snapshot) {
-        if (auth.currentSession == null) {
+        if (_auth.currentSession == null) {
           return const AuthPage();
+        }
+        if (_recovering) {
+          return PasswordSetupPage(
+            auth: _auth,
+            isRecovery: true,
+            onRecoveryComplete: () => setState(() {
+              _marker.clear();
+              _recovering = false;
+            }),
+          );
         }
         return const TenantRouter();
       },
@@ -1499,7 +1570,16 @@ class _AccessUserCardState extends State<_AccessUserCard> {
 }
 
 class PasswordSetupPage extends StatefulWidget {
-  const PasswordSetupPage({super.key});
+  const PasswordSetupPage({
+    super.key,
+    this.auth,
+    this.isRecovery = false,
+    this.onRecoveryComplete,
+  });
+
+  final GoTrueClient? auth;
+  final bool isRecovery;
+  final VoidCallback? onRecoveryComplete;
 
   @override
   State<PasswordSetupPage> createState() => _PasswordSetupPageState();
@@ -1510,6 +1590,7 @@ class _PasswordSetupPageState extends State<PasswordSetupPage> {
   final _confirmationController = TextEditingController();
   bool _saving = false;
   String? _error;
+  GoTrueClient get _auth => widget.auth ?? Supabase.instance.client.auth;
 
   @override
   void dispose() {
@@ -1536,18 +1617,22 @@ class _PasswordSetupPageState extends State<PasswordSetupPage> {
       _error = null;
     });
     try {
-      final user = Supabase.instance.client.auth.currentUser!;
-      await Supabase.instance.client.auth.updateUser(
+      final user = _auth.currentUser!;
+      await _auth.updateUser(
         UserAttributes(
           password: password,
           data: {...?user.userMetadata, 'must_set_password': false},
         ),
       );
-      await Supabase.instance.client.auth.refreshSession();
+      await _auth.refreshSession();
       if (!mounted) return;
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const TenantRouter()),
-      );
+      if (widget.onRecoveryComplete case final complete?) {
+        complete();
+      } else {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(builder: (_) => const TenantRouter()),
+        );
+      }
     } on AuthException catch (error) {
       if (mounted) setState(() => _error = error.message);
     } catch (error) {
@@ -1573,7 +1658,7 @@ class _PasswordSetupPageState extends State<PasswordSetupPage> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                FutureBuilder<Map<String, dynamic>?>(
+                if (!widget.isRecovery) FutureBuilder<Map<String, dynamic>?>(
                   future: Supabase.instance.client
                       .from('user_profiles')
                       .select('full_name')
@@ -1603,12 +1688,16 @@ class _PasswordSetupPageState extends State<PasswordSetupPage> {
                   },
                 ),
                 Text(
-                  'Configura tu contraseña',
+                  widget.isRecovery
+                      ? 'Restablece tu contraseña'
+                      : 'Configura tu contraseña',
                   style: Theme.of(context).textTheme.headlineMedium,
                 ),
                 const SizedBox(height: 8),
-                const Text(
-                  'Este es tu primer acceso a ITONE. Define una contraseña para continuar.',
+                Text(
+                  widget.isRecovery
+                      ? 'Elige una nueva contraseña para tu cuenta.'
+                      : 'Este es tu primer acceso a ITONE. Define una contraseña para continuar.',
                 ),
                 const SizedBox(height: 24),
                 TextField(

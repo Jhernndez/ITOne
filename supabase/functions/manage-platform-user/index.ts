@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { sendPasswordRecovery } from "../_shared/password_recovery.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "https://itone.itdata.com.co",
@@ -56,16 +57,11 @@ Deno.serve(async (request) => {
     console.log("Managing platform user action", { action, targetUserId });
 
     if (action === "reset_password") {
-      const { data: target, error: targetError } =
-        await admin.auth.admin.getUserById(targetUserId);
-      if (targetError || !target.user?.email) throw targetError ??
-        new Error("User email not found");
-      const { error } = await admin.auth.admin.generateLink({
-        type: "recovery",
-        email: target.user.email,
-        options: { redirectTo: "https://itone.itdata.com.co" },
-      });
-      if (error) throw error;
+      await sendPasswordRecovery(
+        admin.auth,
+        targetUserId,
+        "https://itone.itdata.com.co",
+      );
     } else if (action === "disable") {
       const { error } = await admin.auth.admin.updateUserById(targetUserId, {
         ban_duration: "876000h",

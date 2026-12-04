@@ -79,6 +79,12 @@ La migración incorpora `tenant_memberships.is_active` y las RPC
   minúscula y número, y como máximo 72 bytes UTF-8 (límite de bcrypt). Nunca se
   muestra la contraseña anterior.
 
+En administración de plataforma, **Restablecer contraseña** solicita a
+Supabase Auth el envío de un correo al usuario seleccionado. El enlace abre el
+formulario para definir una nueva contraseña; generar el enlace por sí solo no
+envía un correo. La entrega depende de la configuración de correo de Supabase
+Auth y de que la URL de ITONE esté permitida como destino de redirección.
+
 Las nuevas tablas con `tenant_id` deben tener RLS y comprobar también
 `current_tenant_role(tenant_id)`: la migración aplica sus políticas a las tablas
 existentes en el momento de ejecutarse, no a tablas creadas posteriormente.
